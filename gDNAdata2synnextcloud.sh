@@ -2,6 +2,11 @@
 
 # script: gDNAdata2synnextcloud.sh
 # transfer gDNA data after copy from SMRTlink to local folder
+# the delivery folder gets <expnum>_archive.tar, its SHA-256 file
+# <expnum>_archive.tar.sha256 (delivery README v1.3) and README.txt
+# DELIVERY_DESTDIR=<folder> replaces the default destination folder
+#
+# Stephane Plaisance (VIB Nucleomics Core) 2026-12-05; v1.1
 
 # Check if exactly two arguments are provided
 if [ "$#" -ne 2 ]; then
@@ -13,7 +18,7 @@ fi
 
 expnum=${1} # 4776
 custstring=${2} # "EDumas_PacBio_16S"
-destdir="/mnt/syn_hdd/SYN_NextCloud/003_PpProjects"
+destdir="${DELIVERY_DESTDIR:-/mnt/syn_hdd/SYN_NextCloud/003_PpProjects}"
 
 # no edits below this line
 targetdir="${destdir}/${expnum}_${custstring}"
@@ -32,9 +37,14 @@ tar -cvf \
   --files-from=${filelist} \
   --transform 's|^|./|'
 
-md5sum ${expnum}_archive.tar > ${expnum}_archive_md5.txt
-md5sum -c ${expnum}_archive_md5.txt && \
-  mv ${expnum}_archive* ${targetdir}/
+# SHA-256 file named as in the delivery README: <archive>.sha256
+archive="${expnum}_archive.tar"
+sha256sum "${archive}" > "${archive}.sha256"
+if ! sha256sum -c "${archive}.sha256"; then
+    echo "Error: the SHA-256 check of ${archive} failed; nothing is delivered." >&2
+    exit 1
+fi
+mv "${archive}" "${archive}.sha256" "${targetdir}/" || exit 1
 
 # add readme
 "$(dirname "$(readlink -f "$0")")/delivery_readme.sh" "${targetdir}/README.txt"

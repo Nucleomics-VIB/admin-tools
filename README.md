@@ -119,6 +119,8 @@ Write the customer **README.txt** for a Nextcloud delivery folder with **[delive
 
 The README is the house template in the private repo `Nucleomics-VIB-internal/shared-resources` (`standard-files/nextcloud-delivery/README.txt`). The script fetches the current template from GitHub at each delivery, so a new template version needs no edit here. It needs `curl` and a `gh` login that can read that repo. If the fetch fails, it uses [`assets/README.txt`](assets/README.txt) and prints a warning: that copy can be older than the template.
 
+README v1.3 tells the customer to check each archive with its SHA-256 file (`exp0000.tar.sha256`). So `kinnexdata2synnextcloud.sh` and `gDNAdata2synnextcloud.sh` write `<expnum>_archive.tar.sha256` with `sha256sum`, check it with `sha256sum -c`, and write no MD5 file. `create_transfer_archive.sh` writes `analysis_data.tar.gz.sha256` in the same way. Test: `tests/delivery_checksum_test.sh` (needs GNU tar).
+
 ```bash
 # usage: delivery_readme.sh <destination file>
 ```
