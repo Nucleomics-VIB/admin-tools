@@ -2,8 +2,8 @@
 // create the email content to send to a customer for a Nextcloud data delivery
 // supports two data types: "16S Kinnex" and "HiFi"
 // Author: Stephane Plaisance - VIB Nucleomics Core
-// Date: 2026-06-03
-// Version: 2.0
+// Date: 2026-12-05
+// Version: 2.1 (the mail names the SHA-256 file, not md5sum)
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -130,7 +130,7 @@
         $htmlTemplate = "
 <div class=\"preview-header\">Subject: VIB Nucleomics Core | project <span class=\"preview-bold\">{$eProject}</span> {$eType} data delivery</div>
 <div class=\"preview-body\">Dear <span class=\"preview-bold\">{$eCustomer}</span>,<br><br>
-Your <span class=\"preview-bold\">{$eWord}</span> data is now available for download on our Nextcloud server. Please download this data asap and check it against the md5sum file for integrity.<br><br>
+Your <span class=\"preview-bold\">{$eWord}</span> data is now available for download on our Nextcloud server. Please download this data asap and check it against the SHA-256 file (see README.txt) for integrity.<br><br>
 You can access it at the following address: <span class=\"preview-bold\">{$eURL}</span><br><br>
 Please use the following password to access the page and follow the instructions in the README.txt if downloading from your browser is not working<br>
 PW: <span class=\"preview-bold\">{$ePW}</span><br><br>
@@ -145,7 +145,7 @@ Best regards</div>
 
 Dear {$customerName},
 
-Your {$dataWord} data is now available for download on our Nextcloud server. Please download this data asap and check it against the md5sum file for integrity.
+Your {$dataWord} data is now available for download on our Nextcloud server. Please download this data asap and check it against the SHA-256 file (see README.txt) for integrity.
 
 You can access it at the following address: {$shareURL}
 

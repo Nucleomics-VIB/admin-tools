@@ -64,16 +64,54 @@ Notes:
 Speed on 5.1: for large files, put $ProgressPreference = 'SilentlyContinue' before the command. The progress bar can make the download much slower.
 
 
-CHECK TRANSFER
+CHECK YOUR DOWNLOAD WITH THE CHECK PAGE
 
-If you want to check whether you downloaded the large .tar.gz file correctly, you can use the MD5-checksum (see file ending with md5sum.txt). 
-The checksum can be obtained with software such as http://winmd5.com.
+If this folder holds a file NC_verify_offline_<version>.html (for example
+NC_verify_offline_0.7.3.html), use it to check that the downloaded archives
+are complete and intact. This page is a check tool of the Nucleomics Core.
+It works offline in a recent Chrome, Edge or Firefox. Your files stay on
+your computer: the page sends nothing.
+
+1. Download the page together with the data. Put the page, the .tar files
+   and their .tar.sha256 files in ONE folder. Do the check before you unpack.
+2. Open the page in your browser (double-click it).
+3. Click "Start scan" and select the folder of step 1. If the browser asks
+   if the page may view the files, allow it.
+4. Keep the tab open and in front until the result shows. A large delivery
+   can take some time.
+5. Read the result:
+   - "THE FILE IS COMPLETE AND INTACT" (or "ALL n FILES ARE COMPLETE AND
+     INTACT"): your download is correct.
+   - "PROBLEM": the page lists the files with a problem. Download these
+     files again, then do the check again.
+6. The page saves a short report (file names, sizes, checksums and the
+   result) on your computer, usually in your Downloads folder. Please
+   e-mail this report to nucleomics@vib.be.
+
+
+CHECK TRANSFER BY HAND
+
+To check a download without the check page, use the SHA-256 checksum.
+Each archive comes with a SHA-256 file: exp0000.tar.sha256 for exp0000.tar.
+Put the archive and its SHA-256 file in one folder, go to that folder in a
+terminal and run the command for your system:
+
+  Linux:   sha256sum -c exp0000.tar.sha256
+  macOS:   shasum -a 256 -c exp0000.tar.sha256
+
+Both commands print "exp0000.tar: OK" when the archive is intact.
+
+  Windows (PowerShell):   Get-FileHash exp0000.tar
+
+Compare the Hash value that it prints with the value in exp0000.tar.sha256
+(open that file in Notepad). Upper or lower case does not matter.
 
 UNPACK COMPRESSED ARCHIVE
 
-To save disk space and bandwidth over the network all files are saved using compression program. 
+To save disk space and bandwidth over the network all files are saved using compression program.
+To unpack a .tar file on a Linux/MacOSX system, you can use the command tar -xvf file.tar
 To decompress the tar.gz file on a Linux/MacOSX system, you can use use the command tar -xzvf file.tar.gz
-To decompress the tar.gz file on a Windows system, you can use 7zip (www.7-zip.org/).
+To decompress the tar.gz or .tar file on a Windows system, you can use 7zip (www.7-zip.org/).
 
 ------
 Keep in mind that we will store your data on our servers only up to three months (starting from the delivery date).
@@ -82,5 +120,5 @@ If you have any questions, just contact us.
 The VIB Nucleomics BioIT team.
 
 -------------------------------------------------------------------------
-VIB Nucleomics Core - delivery README v1.1 (2026-10-02)
+VIB Nucleomics Core - delivery README v1.3 (2026-12-04)
 -------------------------------------------------------------------------
