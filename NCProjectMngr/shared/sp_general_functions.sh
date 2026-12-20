@@ -190,3 +190,12 @@ function epoch2date() # convert date of type YYYY-MM-DD to epoch string
 esac; }
 echo ${epoch_date}
 }
+
+#--------------------------------------------------------------------------------------
+# convert epoch to a readable local date and time, with GNU date (Linux) or BSD date (macOS)
+# eg. epoch2string 0 => Thu Jan  1 01:00:00 CET 1970
+# GNU 'date -r' reads the time of a FILE, so GNU date gets '-d @<seconds>' (#26)
+function epoch2string() # convert epoch to a readable date and time string
+{
+date -d "@${1}" 2>/dev/null || date -r "${1}"
+}

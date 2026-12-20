@@ -28,7 +28,7 @@ mountsavpath=${CONF_mount_transfer_savpath}
 
 # timestamp for tmp file
 ts=$(date +%s)
-lts=$(date -r ${ts})
+lts=$(epoch2string "${ts}")
 
 # creator
 creator=${action}

@@ -30,7 +30,7 @@ creatorversion="${actionversion}"
 
 # timestamp for tmp file
 ts=$(date +%s)
-lts=$(date -r ${ts})
+lts=$(epoch2string "${ts}")
 
 # create a sql script file tmp/cmd_${timestamp}.sql with all commands
 # then source it with :
