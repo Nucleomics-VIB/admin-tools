@@ -14,11 +14,13 @@
 # 6. UpdateAllFolderSizes: a folder path with a space gets its new size
 # 7. CreateEmptyDB: the real dump gives all its tables and the version row
 # 8. AddPacbioFolders: adds a new run folder once, the second run finds it in the database
+# 9. the readable date (#26): no tool uses 'date -r', epoch2string works with the local date,
+#    and SetFolderStatus prints no error at all (GNU date gave 'date: <seconds>: No such file')
 # sqlite3 runs as installed, with no option: 3.41 and later refuse double-quoted values
 # all work happens in a temporary folder; no network, no real database
 # usage: tests/ncmngr_sqlite_test.sh (from any folder; needs bash >= 4 and sqlite3)
 #
-# Stephane Plaisance (VIB Nucleomics Core) 2026-12-20; v1.1
+# Stephane Plaisance (VIB Nucleomics Core) 2026-12-20; v1.2
 # visit our Git: https://github.com/Nucleomics-VIB
 
 set -u
@@ -87,6 +89,10 @@ check "no \${d} quoting in the tools and the shared sqlite functions" 0 "${n}"
 n=$(grep -cE 'VALUES \("|IN \("' NCDataMngr/NCDataMngr_dump.sql NCProjectMngr/NCProjectDB_dump.sqlite | awk -F: '{s+=$2} END {print s}')
 check "no double-quoted value in the two dump files" 0 "${n}"
 
+# 9. no tool uses 'date -r <seconds>': GNU date reads '-r' as a file (#26)
+n=$(grep -c 'date -r' NCDataMngr/tools/* NCProjectMngr/tools/* | awk -F: '{s+=$2} END {print s}')
+check "no 'date -r' in the tools" 0 "${n}"
+
 # a test database with the columns the tools read
 # 'Comment' has a default value with a space: its PRAGMA row has a space in it
 # folder 3 has a single quote in its name
@@ -148,6 +154,14 @@ for mngr in NCDataMngr NCProjectMngr; do
     make_db "${w}"
     fields="FolderID FolderPath FolderName FolderSize Protection FolderStatus Comment"
 
+    # 9. epoch2string: a date with the year 1970, and nothing on stderr
+    got=$(run_in "${mngr}" "${w}" 'epoch2string 86400' 2>&1)
+    case "${got}" in
+        *date:*|*rror*|"") bad "${mngr}: epoch2string 86400 gives '${got}'" ;;
+        *1970*) ok "${mngr}: epoch2string 86400 gives a 1970 date with no error" ;;
+        *) bad "${mngr}: epoch2string 86400 gives '${got}'" ;;
+    esac
+
     # 4. shared sqlite functions
     got=$(run_in "${mngr}" "${w}" "sqlstr \"o'brien\"")
     check "${mngr}: sqlstr doubles a single quote" "'o''brien'" "${got}"
@@ -179,10 +193,10 @@ for mngr in NCDataMngr NCProjectMngr; do
             *) bad "${mngr}: SetFolderStatus accepts 'added bad': ${got}" ;;
         esac
         got=$(run_in "${mngr}" "${w}" "folderpath=runs foldername=run1 folderstatus=run_archived; . '${tool}'" 2>&1)
-        # only sqlite errors count: GNU 'date -r <seconds>' prints its own error on Linux (#26)
+        # no sqlite error and no 'date:' error (#26)
         case "${got}" in
-            *"rror"*) bad "${mngr}: SetFolderStatus gives a sqlite error: ${got}" ;;
-            *) ok "${mngr}: SetFolderStatus runs with no sqlite error" ;;
+            *"rror"*|*"date:"*) bad "${mngr}: SetFolderStatus gives an error: ${got}" ;;
+            *) ok "${mngr}: SetFolderStatus runs with no sqlite or date error" ;;
         esac
         check "${mngr}: SetFolderStatus writes run_archived" run_archived \
             "$(sqlite3 "${w}/test.sqlite" "SELECT FolderStatus FROM Folders WHERE FolderID=1;")"
