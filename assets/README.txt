@@ -66,14 +66,15 @@ Speed on 5.1: for large files, put $ProgressPreference = 'SilentlyContinue' befo
 
 CHECK YOUR DOWNLOAD WITH THE CHECK PAGE
 
-If this folder holds a file NC_verify_offline_<version>.html (for example
-NC_verify_offline_0.7.3.html), use it to check that the downloaded archives
-are complete and intact. This page is a check tool of the Nucleomics Core.
+If this folder holds a file NC_verify_offline_<version>.html, use it to
+check that the downloaded archives are complete and intact. The version
+number in the name can differ from delivery to delivery. This page is a
+check tool of the Nucleomics Core.
 It works offline in a recent Chrome, Edge or Firefox. Your files stay on
 your computer: the page sends nothing.
 
-1. Download the page together with the data. Put the page, the .tar files
-   and their .tar.sha256 files in ONE folder. Do the check before you unpack.
+1. Download the page together with the data. Put the page, the archives
+   (.tar or .tar.gz) and their .sha256 files in ONE folder. Do the check before you unpack.
 2. Open the page in your browser (double-click it).
 3. Click "Start scan" and select the folder of step 1. If the browser asks
    if the page may view the files, allow it.
@@ -92,7 +93,10 @@ your computer: the page sends nothing.
 CHECK TRANSFER BY HAND
 
 To check a download without the check page, use the SHA-256 checksum.
-Each archive comes with a SHA-256 file: exp0000.tar.sha256 for exp0000.tar.
+Each archive (.tar or .tar.gz) comes with a SHA-256 file. The name of the
+SHA-256 file is the name of the archive plus .sha256:
+exp0000.tar.sha256 for exp0000.tar, and exp0000.tar.gz.sha256 for
+exp0000.tar.gz.
 Put the archive and its SHA-256 file in one folder, go to that folder in a
 terminal and run the command for your system:
 
@@ -100,11 +104,14 @@ terminal and run the command for your system:
   macOS:   shasum -a 256 -c exp0000.tar.sha256
 
 Both commands print "exp0000.tar: OK" when the archive is intact.
+For a .tar.gz archive, use exp0000.tar.gz.sha256 in the same command.
+It prints "exp0000.tar.gz: OK".
 
   Windows (PowerShell):   Get-FileHash exp0000.tar
 
 Compare the Hash value that it prints with the value in exp0000.tar.sha256
-(open that file in Notepad). Upper or lower case does not matter.
+(open that file in Notepad). For a .tar.gz archive, use the name
+exp0000.tar.gz in both places. Upper or lower case does not matter.
 
 UNPACK COMPRESSED ARCHIVE
 
@@ -120,5 +127,5 @@ If you have any questions, just contact us.
 The VIB Nucleomics BioIT team.
 
 -------------------------------------------------------------------------
-VIB Nucleomics Core - delivery README v1.3 (2026-12-04)
+VIB Nucleomics Core - delivery README v1.4 (2026-12-20)
 -------------------------------------------------------------------------
