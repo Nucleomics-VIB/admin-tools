@@ -10,6 +10,8 @@
 #
 # Stephane Plaisance (VIB-NC) 2024/07/01; v1.0
 # 2026-10-12; v1.1: README.txt is the current house template (delivery_readme.sh)
+# Stephane Plaisance (VIB Nucleomics Core) 2026-12-20; v1.2: uploads go to the share folder
+#   (cloud-dl -u FILE DIR), judged by '[+] Done', then checked with cloud-dl -l (#18)
 
 #####################
 # default parameters
@@ -161,9 +163,28 @@ list_share() {
     eval ${cmd}
 }
 
+# upload one local file into a Nextcloud folder
+# cloud-dl -u FILE DIR writes DIR/<basename of FILE>, so the second argument is a folder
+# cloud-dl exits 0 even when the server refuses (WebDAV 409): judge the output instead
+upload_to_share() {
+    local file=$1 folder=${2%/} out
+    out=$(cloud-dl -u "${file}" "${folder}" 2>&1)
+    echo "${out}"
+    if [[ "${out}" != *"[+] Done"* ]]; then
+        echo "ERROR: upload of $(basename "${file}") to ${folder} failed (no '[+] Done' in the cloud-dl output)" >&2
+        return 1
+    fi
+}
+
 create_and_share(){
+        local share_folder="${mount_path}${target_path}${dest_path}"
+        local upload_status=0 listing
+        # global on purpose: the EXIT trap runs after this function returns
+        # private temp folder: the files must have their final names (cloud-dl keeps the basename)
+        tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/nc_share_${ts}.XXXXXX") || exit 1
+        trap 'rm -rf "${tmpdir}"' EXIT
         # start sharing process
-        echo "# Nextcloud sharing information:" > /tmp/sharing_info_${ts}.txt
+        echo "# Nextcloud sharing information:" > "${tmpdir}/sharing_info.txt"
         # Generate a random password
         password=$(openssl rand -base64 9)
         # end_date=$(date -d "+${share_duration} days" +"%Y-%m-%d")
@@ -174,26 +195,41 @@ create_and_share(){
             end_date=$(date -d "+${share_duration} days" +"%Y-%m-%d")
         fi
         # create new folder
-        cmd="cloud-dl -k ${mount_path}${target_path}${dest_path}"
+        cmd="cloud-dl -k ${share_folder}"
         echo "# ${cmd}"
         create_folder_result=$(eval ${cmd}) || (echo "# something went wrong while creating folder; exit 1)")
         echo "# folder creation: ${create_folder_result}"
         # Share the new folder with the generated password and duration
-        cmd="cloud-dl -S ${mount_path}${target_path}${dest_path} $password $share_duration"
+        cmd="cloud-dl -S ${share_folder} $password $share_duration"
         echo "# ${cmd}"
         share_result=$(eval ${cmd})
         IFS='|' read -ra parts <<< "${share_result}"
         ( echo "share-URL:${parts[1]}";
         echo "password:${parts[2]}";
-        echo "("${parts[3]#"${parts[3]%%[![:space:]]*}"}")") | tee -a /tmp/sharing_info_${ts}.txt
-        echo "copying to : ${mount_path}${target_path}${dest_path}/sharing_info.txt"
-        cloud-dl -u "/tmp/sharing_info_${ts}.txt" "${mount_path}${target_path}${dest_path}/sharing_info.txt"
-        echo "New folder created and shared successfully!"
-        echo "Credentials saved to 'sharing_info.txt' and copied to the share."
-        get_delivery_readme "/tmp/README_${ts}.txt" \
-          && cloud-dl -u "/tmp/README_${ts}.txt" "${mount_path}${target_path}${dest_path}/README.txt"
-        # cleanup
-        rm -f /tmp/sharing_info_${ts}.txt /tmp/README_${ts}.txt
+        echo "("${parts[3]#"${parts[3]%%[![:space:]]*}"}")") | tee -a "${tmpdir}/sharing_info.txt"
+        echo "copying to : ${share_folder}sharing_info.txt"
+        upload_to_share "${tmpdir}/sharing_info.txt" "${share_folder%/}" || upload_status=1
+        local expected=("sharing_info.txt")
+        if get_delivery_readme "${tmpdir}/README.txt"; then
+            upload_to_share "${tmpdir}/README.txt" "${share_folder%/}" || upload_status=1
+            expected+=("README.txt")
+        fi
+        # check that the files are in the folder
+        listing=$(cloud-dl -l "${share_folder%/}" 2>&1)
+        for f in "${expected[@]}"; do
+            if ! grep -qF "${f}" <<< "${listing}"; then
+                echo "WARNING: ${f} is not listed in ${share_folder} (cloud-dl -l); check the Nextcloud folder" >&2
+                upload_status=1
+            fi
+        done
+        if [ "${upload_status}" -eq 0 ]; then
+            echo "New folder created and shared successfully!"
+            echo "Credentials saved to 'sharing_info.txt' and copied to the share."
+        else
+            echo "ERROR: the folder is shared, but a file is missing from it (see above). Credentials are printed above." >&2
+        fi
+        # tmpdir is removed by the EXIT trap
+        return "${upload_status}"
 }
 
 #######
