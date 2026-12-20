@@ -57,8 +57,10 @@ then
 fi
 
 # check valid status against ${CONF_folder_status[@]}
-inArray ${folderstatus} ${CONF_folder_status[@]} || \
-  { >&2 echo "# ${q}${folderstatus}${q} is not a valid status of ${q}$(join_by "," ${CONF_folder_status[@]})${q}, see allowed_status.yaml"; exit 1; }
+# CONF_folder_status is one space-separated string from the yaml file: split it into an array
+read -r -a allowed_status <<< "${CONF_folder_status}"
+inArray "${folderstatus}" "${allowed_status[@]}" || \
+  { >&2 echo "# ${q}${folderstatus}${q} is not a valid status of ${q}$(join_by "," "${allowed_status[@]}")${q}, see allowed_status.yaml"; exit 1; }
 
 # check folderpath+foldername exists and get current status
 cmd="sqlite3 ${d}${databasepath}/${databasename}${d} ${q}SELECT FolderID, FolderPath, FolderName, FolderStatus FROM Folders WHERE FolderPath=${d}${folderpath}${d} AND FolderName=${d}${foldername}${d};${q}"

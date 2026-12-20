@@ -57,7 +57,7 @@ fi
 
 # check valid status against ${CONF_folder_status[@]}
 allowed_values=( 0 1 )
-inArray ${protection} ${allowed_values[@]} || \
+inArray "${protection}" "${allowed_values[@]}" || \
   { >&2 echo "# ${q}${protection}${q} is not a valid value (0|1)"; exit 1; }
 
 # check folderpath+foldername exists and get current status

@@ -43,10 +43,11 @@ function csfields () # get the list of fields in a sqlite table and return csv o
 {
   table=$1
   fields=()
-  fieldlist=($(listfields ${table}))
-  for f in ${fieldlist[@]}; do
-    a=($(split2array ${f}))
-    fields=(${fields[@]} ${a[1]})
+  # one PRAGMA row per line: cid|name|type|notnull|dflt_value|pk
+  mapfile -t fieldlist < <(listfields "${table}")
+  for f in "${fieldlist[@]}"; do
+    IFS='|' read -r -a a <<< "${f}"
+    fields+=( "${a[1]}" )
   done
   echo $(local IFS=',' echo "${fields[*]}")
 }
@@ -61,10 +62,11 @@ function delimited_fields() # call csfields on table '$1' and return with specif
   table=$1
   delim=${2:-","}
   fields=()
-  fieldlist=($(listfields ${table}))
-  for f in ${fieldlist[@]}; do
-    a=($(split2array ${f}))
-    fields=(${fields[@]} ${a[1]})
+  # one PRAGMA row per line: cid|name|type|notnull|dflt_value|pk
+  mapfile -t fieldlist < <(listfields "${table}")
+  for f in "${fieldlist[@]}"; do
+    IFS='|' read -r -a a <<< "${f}"
+    fields+=( "${a[1]}" )
   done
   echo $(IFS="${delim}" echo "${fields[*]}")
 }
@@ -95,8 +97,11 @@ function validDBFields() # check if table '$1' has fields '$@' (array of field=v
     IFS='|' read -a ar <<< "${res}"
     # echo "keys are: ${ar[O]}";     # => FolderID Creator BAD
 
+    # ar[0] holds the keys and ar[1] the values: split the keys into an array
+    read -r -a keys <<< "${ar[0]}"
+
     # check if all keys are valid
-    for k in "${ar[O]}"; do
+    for k in "${keys[@]}"; do
       inArray "${k}" "${existing_fields[@]}" || { echo "# ${k} is not a valid '"${table}"' field"; return 1; }
     done
   done
@@ -118,7 +123,7 @@ function Querytable2Count() # send a query on a table + fields and return the ro
 {
   table=$1
   shift
-  query=( $@ ); # an array of value pairs field=value to build a table row
+  query=( "$@" ); # an array of value pairs field=value to build a table row
   q="'"
   d='"'
   
@@ -127,9 +132,9 @@ function Querytable2Count() # send a query on a table + fields and return the ro
 
   # add WHERE clause(s)
   wherec=""
-  for kv_pair in ${query[@]}; do
+  for kv_pair in "${query[@]}"; do
     # split one pair to the two arrays
-    spl=( $(split2array "${kv_pair}" "=") )
+    IFS='=' read -r -a spl <<< "${kv_pair}"
     # add to both arrays
     wherec="${wherec} AND ${spl[0]}=${d}${spl[1]}${d}"
   done
@@ -153,7 +158,7 @@ function Querytable2Data() # send a query on a table + fields and return the fil
 {
   table=$1
   shift
-  query=( $@ ); # an array of value pairs field=value to build a table row
+  query=( "$@" ); # an array of value pairs field=value to build a table row
   q="'"
   d='"'
   
@@ -162,9 +167,9 @@ function Querytable2Data() # send a query on a table + fields and return the fil
 
   # add WHERE clause(s)
   wherec=""
-  for kv_pair in ${query[@]}; do
+  for kv_pair in "${query[@]}"; do
     # split one pair to the two arrays
-    spl=( $(split2array "${kv_pair}" "=") )
+    IFS='=' read -r -a spl <<< "${kv_pair}"
     # add to both arrays
     wherec="${wherec} AND ${spl[0]}=${d}${spl[1]}${d}"
   done
@@ -201,8 +206,11 @@ function addRow2Table() # add rows to table (@work)
     # fetch the current table fields into a new array
     existing_fields=( $(delimited_fields "${table}" " ") )
 
+    # ar[0] holds the keys and ar[1] the values: split the keys into an array
+    read -r -a keys <<< "${ar[0]}"
+
     # check if all keys are valid
-    for k in "${ar[O]}"; do
+    for k in "${keys[@]}"; do
     inArray "${k}" "${existing_fields[@]}" \
       || { echo "# ${k} is not a valid '"${table}"' field"; }
     done

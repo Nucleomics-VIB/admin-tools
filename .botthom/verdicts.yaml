@@ -1,0 +1,108 @@
+# Bot'Thom verdicts: Findings checked in the code and found false (#20).
+# The Repo scan marks each listed Finding False positive.
+version: 1
+verdicts:
+  - rule: "SC1087"
+    path: "NCDataMngr/shared/sp_array_functions.sh"
+    places: 1
+    reason: "Intended: the shell expands the name and a literal bracket or an eval string follows, and it works as written."
+  - rule: "SC2145"
+    path: "NCDataMngr/shared/sp_array_functions.sh"
+    places: 1
+    reason: "echo joins the array with spaces on purpose for a display or split string, so no harm."
+  - rule: "SC2148"
+    path: "NCDataMngr/shared/sp_array_functions.sh"
+    places: 1
+    reason: "This file is a sourced function library, not a script that people run, so it needs no shebang."
+  - rule: "SC1008"
+    path: "NCDataMngr/shared/sp_duc_functions.sh"
+    places: 1
+    reason: "This file is a sourced function library, not a script that people run, so it needs no shebang. The line flagged is a comment."
+  - rule: "SC1115"
+    path: "NCDataMngr/shared/sp_duc_functions.sh"
+    places: 1
+    reason: "This file is a sourced function library, not a script that people run, so it needs no shebang. The line flagged is a comment."
+  - rule: "SC1128"
+    path: "NCDataMngr/shared/sp_duc_functions.sh"
+    places: 1
+    reason: "This file is a sourced function library, not a script that people run, so it needs no shebang. The line flagged is a comment."
+  - rule: "SC2096"
+    path: "NCDataMngr/shared/sp_duc_functions.sh"
+    places: 1
+    reason: "This file is a sourced function library, not a script that people run, so it needs no shebang. The line flagged is a comment."
+  - rule: "SC2239"
+    path: "NCDataMngr/shared/sp_duc_functions.sh"
+    places: 1
+    reason: "This file is a sourced function library, not a script that people run, so it needs no shebang. The line flagged is a comment."
+  - rule: "SC1087"
+    path: "NCDataMngr/shared/sp_general_functions.sh"
+    places: 1
+    reason: "Intended: the shell expands the name and a literal bracket or an eval string follows, and it works as written."
+  - rule: "SC2148"
+    path: "NCDataMngr/shared/sp_sqlite_functions.sh"
+    places: 1
+    reason: "This file is a sourced function library, not a script that people run, so it needs no shebang."
+  # 3 places (lines 72, 80, 81): each checked for #20.
+  - rule: "SC2068"
+    path: "NCDataMngr/tools/ActionDemo"
+    places: 3
+    reason: "The arrays hold simple words with no spaces (config values and the names of user variables). Line 72 only prints them, line 80 passes them to join_by for display, and line 81 loops over the variable names, so word splitting does no harm."
+  # 4 places (lines 72, 79, 112, 138): each checked for #20, all are echo for display.
+  - rule: "SC2145"
+    path: "NCDataMngr/tools/ActionDemo"
+    places: 4
+    reason: "The array is only printed with echo for display and holds simple values, so word splitting does no harm."
+  - rule: "SC1087"
+    path: "NCProjectMngr/shared/sp_array_functions.sh"
+    places: 1
+    reason: "Intended: the shell expands the name and a literal bracket or an eval string follows, and it works as written."
+  - rule: "SC2145"
+    path: "NCProjectMngr/shared/sp_array_functions.sh"
+    places: 1
+    reason: "echo joins the array with spaces on purpose for a display or split string, so no harm."
+  - rule: "SC2148"
+    path: "NCProjectMngr/shared/sp_array_functions.sh"
+    places: 1
+    reason: "This file is a sourced function library, not a script that people run, so it needs no shebang."
+  - rule: "SC1087"
+    path: "NCProjectMngr/shared/sp_general_functions.sh"
+    places: 1
+    reason: "Intended: the shell expands the name and a literal bracket or an eval string follows, and it works as written."
+  - rule: "SC2148"
+    path: "NCProjectMngr/shared/sp_sqlite_functions.sh"
+    places: 1
+    reason: "This file is a sourced function library, not a script that people run, so it needs no shebang."
+  # 3 places (lines 72, 80, 81): each checked for #20.
+  - rule: "SC2068"
+    path: "NCProjectMngr/tools/ActionDemo"
+    places: 3
+    reason: "The arrays hold simple words with no spaces (config values and the names of user variables). Line 72 only prints them, line 80 passes them to join_by for display, and line 81 loops over the variable names, so word splitting does no harm."
+  # 4 places (lines 72, 79, 112, 138): each checked for #20, all are echo for display.
+  - rule: "SC2145"
+    path: "NCProjectMngr/tools/ActionDemo"
+    places: 4
+    reason: "The array is only printed with echo for display and holds simple values, so word splitting does no harm."
+  - rule: "SC2199"
+    path: "SAV2archive.sh"
+    places: 1
+    reason: "Inside [[ ]] bash joins $@ with spaces, the same as $*, so the regex test works as meant."
+  - rule: "SC2068"
+    path: "delete_old_backups.sh"
+    places: 1
+    reason: "The array is only printed with echo for display and holds simple values, so word splitting does no harm."
+  - rule: "SC2145"
+    path: "delete_old_backups.sh"
+    places: 1
+    reason: "The array is only printed with echo for display and holds simple values, so word splitting does no harm."
+  - rule: "SC2199"
+    path: "genepattern_backup.sh"
+    places: 1
+    reason: "Inside [[ ]] bash joins $@ with spaces, the same as $*, so the regex test works as meant."
+  - rule: "SC2199"
+    path: "get_blast_db.sh"
+    places: 1
+    reason: "Inside [[ ]] bash joins $@ with spaces, the same as $*, so the regex test works as meant."
+  - rule: "SC2199"
+    path: "transfer2server.sh"
+    places: 1
+    reason: "Inside [[ ]] bash joins $@ with spaces, the same as $*, so the regex test works as meant."
