@@ -2,138 +2,74 @@
 
 # script: SetProjectNumber
 action="SetProjectNumber"
-actionversion="1.0; 2020-10-02"
+actionversion="1.1; 2026-12-20"
 #
-# aim: manually set ProjectNumber for a given FolderName + FolderName
+# aim: manually set the experiment number (ExpNumber) of a project in the Projects table
+# the number is an integer ('null' clears it)
+# the project database has no Actions table: the change is not logged in the database
+#
+# Stephane Plaisance (VIB Nucleomics Core) 2020-10-02; v1.1 2026-12-20 (#25: Projects table)
 
-usage='# Usage: '${scriptname}' -a '${action}' -p folderpath=<FolderPath> -p foldername=<FolderName> -p projectnumber=<expXXXX-expYYYY ('null' for blank)>
-optionally add -p comment=<comment>
+usage='# Usage: '${scriptname}' -a '${action}' -p projectid=<ProjectID> -p expnumber=<integer, or '${q}null${q}' for empty>
 # script version '${actionversion}
-
-########################################################################
-# Edit local variables here if necessary
-
-# passed though ${opt_actparams[@]}
-a_comment=${comment:-""}
 
 ####################### no edits below this line #######################
 
-# sqlite3 and share variables
+# sqlite3 variables
 databasepath=${CONF_database_path}
 databasename=${CONF_database_name}
-mountpoint=${CONF_mount_point}
-mountpath=${CONF_mount_path}
 
-# timestamp for tmp file
-ts=$(date +%s)
-lts=$(epoch2string "${ts}")
-
-# creator
-creator=${action}
-creatorversion=${actionversion}
-
-# Folderpath provided via ${opt_actparams[@]} ?
-if [ -z "${folderpath}" ]
+# ProjectID provided via ${opt_actparams[@]} ?
+if [ -z "${projectid}" ]
 then
-  echo "# no Folder Path provided"
+  echo "# no ProjectID provided"
   echo "${usage}"
   exit 1
 fi
 
-# FolderName provided via ${opt_actparams[@]} ?
-if [ -z "${foldername}" ]
+# ProjectID is an integer
+if ! [[ "${projectid}" =~ ^[0-9]+$ ]]
 then
-  echo "# no Folder Name provided"
+  >&2 echo "# ${q}${projectid}${q} is not a valid ProjectID (an integer)"
+  exit 1
+fi
+
+# experiment number provided via ${opt_actparams[@]} ?
+if [ -z "${expnumber}" ]
+then
+  echo "# no experiment number provided"
   echo "${usage}"
   exit 1
 fi
 
-# ProjectNumber provided via ${opt_actparams[@]} ?
-if [ -z "${projectnumber}" ]
-then
-  echo "# no ProjectNumber provided"
-  echo "${usage}"
-  exit 1
-fi
-
-# check folderpath+foldername exists and get current status
-sqlq="SELECT FolderID, FolderPath, FolderName, ProjectNR FROM Folders WHERE FolderPath=$(sqlstr "${folderpath}") AND FolderName=$(sqlstr "${foldername}");"
-# echo "# ${sqlq}"
-row=$(sqlite3 "${databasepath}/${databasename}" "${sqlq}")
-# split row into array
-curdata=( $(split2array ${row}) )
-
-curprojnum=${curdata[3]:-""}
-
-case ${projectnumber} in
+# the new value: an integer, or empty
+case ${expnumber} in
   null)
-      setprojnum="" ;;
-  *) 
-      setprojnum=${projectnumber} ;;
+      newnum="" ;;
+  *)
+      [[ "${expnumber}" =~ ^[0-9]{1,18}$ ]] || \
+        { >&2 echo "# ${q}${expnumber}${q} is not a valid experiment number (an integer of at most 18 digits, or ${q}null${q})"; exit 1; }
+      # no leading zeros: 0042 is stored as 42
+      newnum=$((10#${expnumber})) ;;
 esac
 
-# test if ProjectNumber is unchanged
-[ "${setprojnum}" == "${curprojnum}" ] && { >&2 echo "# already set to this Project(s), quitting"; exit 0; }
+# check that the project exists and get its current experiment number
+sqlq="SELECT COUNT(*) FROM Projects WHERE ProjectID=${projectid};"
+count=$(sqlite3 "${databasepath}/${databasename}" "${sqlq}")
+[ "${count}" == "1" ] || { >&2 echo "# no project with ProjectID ${projectid}"; exit 1; }
 
-# prepare a SQL script to set the Folder Status in the DB 
-# and add action record in a single sqlite3 session
-# write script file header
+sqlq="SELECT IFNULL(ExpNumber, '') FROM Projects WHERE ProjectID=${projectid};"
+curnum=$(sqlite3 "${databasepath}/${databasename}" "${sqlq}")
 
-cat << END_BLOCK >> tmp/cmd_${ts}.sql
-/*
-------------------------------------------------------------------
-written by '${action}'
-date: '${lts}'
-ts: '${ts}'
-------------------------------------------------------------------
-*/
+# test if the experiment number is unchanged
+[ "${newnum}" == "${curnum}" ] && { >&2 echo "# already set to this experiment number, quitting"; exit 0; }
 
-PRAGMA foreign_keys = false;
+# set the new experiment number ('null' writes NULL); newnum is an integer here
+sqlq="UPDATE Projects SET ExpNumber=${newnum:-NULL} WHERE ProjectID=${projectid};"
+# echo "# ${sqlq}"
+sqlite3 "${databasepath}/${databasename}" "${sqlq}" \
+  || { >&2 echo "# could not set the experiment number of project ${projectid}"; exit 1; }
 
-/*
-------------------------------------------------------------------
-updating size for '${folderpath}/${foldername}
-------------------------------------------------------------------
-*/
-
-UPDATE Folders
-SET ProjectNR=$(sqlstr "${setprojnum}")
-WHERE FolderPath=$(sqlstr "${curdata[1]}")
-AND FolderName=$(sqlstr "${curdata[2]}");
-
-/*
-------------------------------------------------------------------
-adding data in Actions for ${folderpath}/${foldername}
-------------------------------------------------------------------
-*/
-
-INSERT INTO Actions 
-  (
-  FolderID,
-  Creator, 
-  CreatorVersion, 
-  ActionDate, 
-  ActionName, 
-  Comment
-  )
-VALUES (
-  ${curdata[0]},
-  $(sqlstr "${creator}"),
-  $(sqlstr "${creatorversion}"),
-  $(sqlstr "${ts}"),
-  $(sqlstr "${action}"),
-  $(sqlstr "changed from ${q}${curprojnum}${q} to ${q}${setprojnum}${q} (${a_comment})")
-  );
-
--- ----------------------------------------------------------------
-
-PRAGMA foreign_keys = false;
-
-END_BLOCK
-
-# else execute file and cleanup
-sqlread=".read '${CONF_database_path}/tmp/cmd_${ts}.sql'"
-# echo "# ${sqlread}"
-sqlite3 "${CONF_database_path}/${CONF_database_name}" "${sqlread}" && rm "tmp/cmd_${ts}.sql"
+echo "# project ${projectid}: experiment number changed from ${q}${curnum}${q} to ${q}${newnum}${q}"
 
 exit 0

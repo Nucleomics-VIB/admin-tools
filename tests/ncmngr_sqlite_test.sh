@@ -8,7 +8,7 @@
 # 4. the shared sqlite functions on a temporary database:
 #    sqlstr, csfields, delimited_fields, validDBFields, Querytable2Count/Querytable2Data
 #    with a value that has a space or a single quote
-# 5. SetFolderStatus, SetProjectStatus and SetProtection: a valid value is written,
+# 5. SetFolderStatus, SetProjectStatus and SetProtection (NCDataMngr): a valid value is written,
 #    a value with a space is refused, a value with a single quote works,
 #    the Actions row is written; the allowed status comes from the real yaml file
 # 6. UpdateAllFolderSizes: a folder path with a space gets its new size
@@ -19,11 +19,15 @@
 # 10. the folder status column is 'Status', as in the dump and the live database (#24):
 #    no tool writes SQL with 'FolderStatus', and SetFolderStatus, SAV2archive and
 #    Folder2archive write 'Status' in the database that CreateEmptyDB makes from the dump
+# 11. NCProjectMngr uses only the tables of its dump (#25): no tool uses Folders or Actions,
+#    each action of allowed_actions.yaml has its tool, and SetDeliveryDate and
+#    SetProjectNumber write Projects.Delivery and Projects.ExpNumber in the database
+#    that CreateEmptyDB makes from the project dump
 # sqlite3 runs as installed, with no option: 3.41 and later refuse double-quoted values
 # all work happens in a temporary folder; no network, no real database
 # usage: tests/ncmngr_sqlite_test.sh (from any folder; needs bash >= 4 and sqlite3)
 #
-# Stephane Plaisance (VIB Nucleomics Core) 2026-12-20; v1.3
+# Stephane Plaisance (VIB Nucleomics Core) 2026-12-20; v1.4
 # visit our Git: https://github.com/Nucleomics-VIB
 
 set -u
@@ -60,7 +64,8 @@ fixed_files=(
     NCDataMngr/tools/UpdateAllFolderSizes
     NCProjectMngr/shared/sp_sqlite_functions.sh
     NCProjectMngr/tools/SetProjectStatus
-    NCProjectMngr/tools/SetProtection
+    NCProjectMngr/tools/SetDeliveryDate
+    NCProjectMngr/tools/SetProjectNumber
 )
 
 # 1 and 2: shellcheck
@@ -99,6 +104,14 @@ check "no 'date -r' in the tools" 0 "${n}"
 # 10. no SQL with the column 'FolderStatus': the dump names it 'Status' (#24)
 n=$(grep -cE 'FolderStatus *(=|FROM)|, *FolderStatus' NCDataMngr/tools/* | awk -F: '{s+=$2} END {print s}')
 check "no SQL with the column 'FolderStatus' in the NCDataMngr tools" 0 "${n}"
+
+# 11. no NCProjectMngr tool uses a table that the project dump does not make (#25)
+n=$(grep -cE '(FROM|INTO|UPDATE|JOIN) +(Folders|Actions)\b' NCProjectMngr/tools/* | awk -F: '{s+=$2} END {print s}')
+check "no NCProjectMngr tool uses the table Folders or Actions" 0 "${n}"
+for a in $(grep -E '^[A-Za-z0-9_]+:' NCProjectMngr/allowed_actions.yaml | cut -d: -f1); do
+    if [ -f "NCProjectMngr/tools/${a}" ]; then ok "NCProjectMngr: the action ${a} has its tool"
+    else bad "NCProjectMngr: the action ${a} of allowed_actions.yaml has no tool"; fi
+done
 
 # a test database with the columns the tools read
 # 'Comment' has a default value with a space: its PRAGMA row has a space in it
@@ -215,17 +228,20 @@ for mngr in NCDataMngr NCProjectMngr; do
             "$(sqlite3 "${w}/test.sqlite" "SELECT ActionName, Comment FROM Actions WHERE FolderID=3;")"
     fi
 
-    tool=${repo}/${mngr}/tools/SetProtection
-    got=$(run_in "${mngr}" "${w}" "folderpath=runs foldername=run1 protection='1 0'; . '${tool}'" 2>&1)
-    case "${got}" in
-        *"is not a valid value"*) ok "${mngr}: SetProtection refuses '1 0'" ;;
-        *) bad "${mngr}: SetProtection accepts '1 0': ${got}" ;;
-    esac
-    run_in "${mngr}" "${w}" "folderpath=runs foldername=run1 protection=1; . '${tool}'" >/dev/null 2>&1
-    check "${mngr}: SetProtection writes 1" 1 \
-        "$(sqlite3 "${w}/test.sqlite" "SELECT Protection FROM Folders WHERE FolderID=1;")"
-    check "${mngr}: SetProtection writes the Actions row" "SetFolderProtection|changed from '0' to '1' ()" \
-        "$(sqlite3 "${w}/test.sqlite" "SELECT ActionName, Comment FROM Actions WHERE FolderID=1 AND ActionName='SetFolderProtection';")"
+    # SetProtection: a folder has a protection, a project has none (#25: NCDataMngr only)
+    if [ "${mngr}" == NCDataMngr ]; then
+        tool=${repo}/${mngr}/tools/SetProtection
+        got=$(run_in "${mngr}" "${w}" "folderpath=runs foldername=run1 protection='1 0'; . '${tool}'" 2>&1)
+        case "${got}" in
+            *"is not a valid value"*) ok "${mngr}: SetProtection refuses '1 0'" ;;
+            *) bad "${mngr}: SetProtection accepts '1 0': ${got}" ;;
+        esac
+        run_in "${mngr}" "${w}" "folderpath=runs foldername=run1 protection=1; . '${tool}'" >/dev/null 2>&1
+        check "${mngr}: SetProtection writes 1" 1 \
+            "$(sqlite3 "${w}/test.sqlite" "SELECT Protection FROM Folders WHERE FolderID=1;")"
+        check "${mngr}: SetProtection writes the Actions row" "SetFolderProtection|changed from '0' to '1' ()" \
+            "$(sqlite3 "${w}/test.sqlite" "SELECT ActionName, Comment FROM Actions WHERE FolderID=1 AND ActionName='SetFolderProtection';")"
+    fi
 
     # 5. SetProjectStatus on the Projects table (NCProjectMngr only)
     if [ "${mngr}" == NCProjectMngr ]; then
@@ -344,6 +360,57 @@ if [ -f "${w}/share/archive/${run}_archive.tgz" ]; then ok "Folder2archive makes
 else bad "Folder2archive makes no run archive: ${got}"; fi
 check "Folder2archive on the dump database writes Status" run_archived "$(status_of)"
 check "Folder2archive on the dump database writes the Actions row" 1 "$(action_of Folder2archive)"
+
+# 11. SetDeliveryDate and SetProjectNumber on the database that CreateEmptyDB
+# made from the project dump (#25): they write Projects.Delivery and Projects.ExpNumber
+w=${tmp}/NCProjectMngr
+sqlite3 "${w}/empty.sqlite" "INSERT INTO Projects (ProjectID, Title, Status) VALUES (7, 'test project', 'initiated');"
+pre="CONF_database_name=empty.sqlite"
+value_of() { sqlite3 "${w}/empty.sqlite" "SELECT IFNULL($1, 'NULL') FROM Projects WHERE ProjectID=7;"; }
+refuses() { # refuses <tool> <params> <expected text> <label>
+    local got
+    got=$(run_in NCProjectMngr "${w}" "${pre}; $2; . '${repo}/NCProjectMngr/tools/$1'" 2>&1)
+    case "${got}" in
+        *"$3"*) ok "$1 refuses $4" ;;
+        *) bad "$1 accepts $4: ${got}" ;;
+    esac
+}
+
+tool=SetDeliveryDate
+got=$(run_in NCProjectMngr "${w}" "${pre}; projectid=7 deliverydate=2026-02-28; . '${repo}/NCProjectMngr/tools/${tool}'" 2>&1)
+case "${got}" in
+    *"rror"*|*"date:"*) bad "${tool} on the dump database gives an error: ${got}" ;;
+    *) ok "${tool} on the dump database runs with no error" ;;
+esac
+check "${tool} writes 2026-02-28 in Projects.Delivery" 2026-02-28 "$(value_of Delivery)"
+refuses "${tool}" "projectid=7 deliverydate=2026-02-30" "is not a valid date" "the date 2026-02-30"
+refuses "${tool}" "projectid=7 deliverydate=20260228" "is not a valid date" "the date 20260228"
+refuses "${tool}" "projectid=7 deliverydate=\"2026-02-28' OR 1=1\"" "is not a valid date" "a date with SQL in it"
+refuses "${tool}" "projectid='7 or 1=1' deliverydate=now" "is not a valid ProjectID" "ProjectID '7 or 1=1'"
+refuses "${tool}" "projectid=8 deliverydate=now" "no project with ProjectID 8" "an unknown ProjectID"
+check "${tool} keeps the date after the refusals" 2026-02-28 "$(value_of Delivery)"
+run_in NCProjectMngr "${w}" "${pre}; projectid=7 deliverydate=now; . '${repo}/NCProjectMngr/tools/${tool}'" >/dev/null 2>&1
+check "${tool} writes today for 'now'" "$(date +%Y-%m-%d)" "$(value_of Delivery)"
+run_in NCProjectMngr "${w}" "${pre}; projectid=7 deliverydate=null; . '${repo}/NCProjectMngr/tools/${tool}'" >/dev/null 2>&1
+check "${tool} writes NULL for 'null'" NULL "$(value_of Delivery)"
+
+tool=SetProjectNumber
+got=$(run_in NCProjectMngr "${w}" "${pre}; projectid=7 expnumber=3456; . '${repo}/NCProjectMngr/tools/${tool}'" 2>&1)
+case "${got}" in
+    *"rror"*) bad "${tool} on the dump database gives an error: ${got}" ;;
+    *) ok "${tool} on the dump database runs with no error" ;;
+esac
+check "${tool} writes the integer 3456 in Projects.ExpNumber" "3456|integer" \
+    "$(sqlite3 "${w}/empty.sqlite" "SELECT ExpNumber, typeof(ExpNumber) FROM Projects WHERE ProjectID=7;")"
+refuses "${tool}" "projectid=7 expnumber=exp3456" "is not a valid experiment number" "'exp3456'"
+refuses "${tool}" "projectid=7 expnumber='3456 OR 1=1'" "is not a valid experiment number" "a number with SQL in it"
+refuses "${tool}" "projectid='7 or 1=1' expnumber=1" "is not a valid ProjectID" "ProjectID '7 or 1=1'"
+refuses "${tool}" "projectid=8 expnumber=1" "no project with ProjectID 8" "an unknown ProjectID"
+check "${tool} keeps the number after the refusals" 3456 "$(value_of ExpNumber)"
+run_in NCProjectMngr "${w}" "${pre}; projectid=7 expnumber=0042; . '${repo}/NCProjectMngr/tools/${tool}'" >/dev/null 2>&1
+check "${tool} writes 42 for '0042'" 42 "$(value_of ExpNumber)"
+run_in NCProjectMngr "${w}" "${pre}; projectid=7 expnumber=null; . '${repo}/NCProjectMngr/tools/${tool}'" >/dev/null 2>&1
+check "${tool} writes NULL for 'null'" NULL "$(value_of ExpNumber)"
 
 if [ "${fail}" -eq 0 ]; then echo "PASS: all checks"; else echo "FAIL: see above"; fi
 exit "${fail}"

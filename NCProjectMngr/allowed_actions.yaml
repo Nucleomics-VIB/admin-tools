@@ -15,9 +15,7 @@ CreateEmptyDB:
   usage: Creates a sqlite2 database based on the dump file defined in 'run_config.yaml' as '${CONF_database_dump}'
 SetProjectStatus:
   usage: Changes the Status of a project in the Projects table, with -p projectid=<ProjectID> -p status=<status>; the status is one of project status in allowed_terms.yaml
-SetProtection:
-  usage: Changes the protection status of a Folder record (value can be 0 for unprotected or 1 for protected)
 SetDeliveryDate:
-  usage: Sets the Delivery Date for a Folder (the folder was provided to the customer)
+  usage: Sets the Delivery date of a project in the Projects table, with -p projectid=<ProjectID> -p deliverydate=<YYYY-MM-DD|now|null>
 SetProjectNumber:
-  usage:  Sets the ProjectNumber(s) associated with a Folder (if more than one, use '-' eg. 'exp1234-exp1245')
+  usage: Sets the experiment number (ExpNumber) of a project in the Projects table, with -p projectid=<ProjectID> -p expnumber=<integer|null>
