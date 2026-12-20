@@ -2,7 +2,7 @@
 
 # script: Folder2archive
 action="Folder2archive"
-actionversion="0.1; 2020-10-02"
+actionversion="0.2; 2026-12-20"
 #
 # aim: create Illumina Run folder archive and save it to ${CONF_mount_transfer_archivepath}
 
@@ -88,7 +88,7 @@ file_exists ${mountpoint}/${mountarchivepath}/${foldername}_archive_created \
   || { cd ${curdir}; >&2 echo "# archiving Folder failed, please check"; exit 1; }
 
 # check folderpath+foldername exists and get current status
-sqlq="SELECT FolderID, FolderPath, FolderName, FolderStatus FROM Folders WHERE FolderPath=$(sqlstr "${folderpath}") AND FolderName=$(sqlstr "${foldername}");"
+sqlq="SELECT FolderID, FolderPath, FolderName, Status FROM Folders WHERE FolderPath=$(sqlstr "${folderpath}") AND FolderName=$(sqlstr "${foldername}");"
 echo "# ${sqlq}"
 row=$(sqlite3 "${databasepath}/${databasename}" "${sqlq}")
 # split row into array
@@ -117,7 +117,7 @@ updating status for '${folderpath}/${foldername}'
 */
 
 UPDATE Folders
-SET FolderStatus=$(sqlstr "${folderstatus}")
+SET Status=$(sqlstr "${folderstatus}")
 WHERE FolderID=$(sqlstr "${folderid}");
 
 /*

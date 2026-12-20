@@ -16,11 +16,14 @@
 # 8. AddPacbioFolders: adds a new run folder once, the second run finds it in the database
 # 9. the readable date (#26): no tool uses 'date -r', epoch2string works with the local date,
 #    and SetFolderStatus prints no error at all (GNU date gave 'date: <seconds>: No such file')
+# 10. the folder status column is 'Status', as in the dump and the live database (#24):
+#    no tool writes SQL with 'FolderStatus', and SetFolderStatus, SAV2archive and
+#    Folder2archive write 'Status' in the database that CreateEmptyDB makes from the dump
 # sqlite3 runs as installed, with no option: 3.41 and later refuse double-quoted values
 # all work happens in a temporary folder; no network, no real database
 # usage: tests/ncmngr_sqlite_test.sh (from any folder; needs bash >= 4 and sqlite3)
 #
-# Stephane Plaisance (VIB Nucleomics Core) 2026-12-20; v1.2
+# Stephane Plaisance (VIB Nucleomics Core) 2026-12-20; v1.3
 # visit our Git: https://github.com/Nucleomics-VIB
 
 set -u
@@ -93,6 +96,10 @@ check "no double-quoted value in the two dump files" 0 "${n}"
 n=$(grep -c 'date -r' NCDataMngr/tools/* NCProjectMngr/tools/* | awk -F: '{s+=$2} END {print s}')
 check "no 'date -r' in the tools" 0 "${n}"
 
+# 10. no SQL with the column 'FolderStatus': the dump names it 'Status' (#24)
+n=$(grep -cE 'FolderStatus *(=|FROM)|, *FolderStatus' NCDataMngr/tools/* | awk -F: '{s+=$2} END {print s}')
+check "no SQL with the column 'FolderStatus' in the NCDataMngr tools" 0 "${n}"
+
 # a test database with the columns the tools read
 # 'Comment' has a default value with a space: its PRAGMA row has a space in it
 # folder 3 has a single quote in its name
@@ -106,7 +113,7 @@ CREATE TABLE Folders (
   FolderName TEXT NOT NULL,
   FolderSize INTEGER,
   Protection INTEGER,
-  FolderStatus TEXT,
+  Status TEXT,
   Comment TEXT DEFAULT 'no comment'
 );
 CREATE TABLE Actions (
@@ -119,7 +126,7 @@ CREATE TABLE Projects (
   Title TEXT,
   Status TEXT
 );
-INSERT INTO Folders (FolderID, FolderPath, FolderName, FolderSize, Protection, FolderStatus)
+INSERT INTO Folders (FolderID, FolderPath, FolderName, FolderSize, Protection, Status)
   VALUES (1, 'runs', 'run1', 100, 0, 'added'),
          (2, 'runs/my runs', 'run2', 200, 0, 'added'),
          (3, 'runs', 'run''3', 300, 0, 'added');
@@ -152,7 +159,7 @@ for mngr in NCDataMngr NCProjectMngr; do
     w=${tmp}/${mngr}
     mkdir -p "${w}"
     make_db "${w}"
-    fields="FolderID FolderPath FolderName FolderSize Protection FolderStatus Comment"
+    fields="FolderID FolderPath FolderName FolderSize Protection Status Comment"
 
     # 9. epoch2string: a date with the year 1970, and nothing on stderr
     got=$(run_in "${mngr}" "${w}" 'epoch2string 86400' 2>&1)
@@ -199,10 +206,10 @@ for mngr in NCDataMngr NCProjectMngr; do
             *) ok "${mngr}: SetFolderStatus runs with no sqlite or date error" ;;
         esac
         check "${mngr}: SetFolderStatus writes run_archived" run_archived \
-            "$(sqlite3 "${w}/test.sqlite" "SELECT FolderStatus FROM Folders WHERE FolderID=1;")"
+            "$(sqlite3 "${w}/test.sqlite" "SELECT Status FROM Folders WHERE FolderID=1;")"
         run_in "${mngr}" "${w}" "folderpath=runs foldername=\"run'3\" folderstatus=run_archived comment=\"it's done\"; . '${tool}'" >/dev/null 2>&1
         check "${mngr}: SetFolderStatus writes a folder with a single quote" run_archived \
-            "$(sqlite3 "${w}/test.sqlite" "SELECT FolderStatus FROM Folders WHERE FolderID=3;")"
+            "$(sqlite3 "${w}/test.sqlite" "SELECT Status FROM Folders WHERE FolderID=3;")"
         check "${mngr}: SetFolderStatus writes the Actions row" \
             "SetFolderStatus|changed from 'added' to 'run_archived' (it's done)" \
             "$(sqlite3 "${w}/test.sqlite" "SELECT ActionName, Comment FROM Actions WHERE FolderID=3;")"
@@ -288,6 +295,55 @@ case "${got}" in
 esac
 check "AddPacbioFolders: the second run adds no row" 1 \
     "$(sqlite3 "${w}/empty.sqlite" "SELECT COUNT(*) FROM Folders;")"
+
+# 10. SetFolderStatus, SAV2archive and Folder2archive on the database that
+# CreateEmptyDB made from the real dump: they write the column 'Status' (#24)
+# a fake pigz (and md5sum when it is missing) lets the archive tools run here
+w=${tmp}/NCDataMngr
+mkdir -p "${tmp}/bin"
+printf '#!/bin/sh\ncat\n' > "${tmp}/bin/pigz"
+if ! "${bash4}" -c 'command -v md5sum' >/dev/null 2>&1; then
+    # shellcheck disable=SC2016 # $1 is for the fake md5sum, not for this shell
+    printf '#!/bin/sh\necho "0  $1"\n' > "${tmp}/bin/md5sum"
+fi
+chmod 755 "${tmp}/bin/"*
+run=210101_A00001_0001_AHXXXXXXXX_exp1
+mkdir -p "${w}/share/runs/NovaSeq6000/${run}/InterOp" "${w}/share/sav/NovaSeq6000" "${w}/share/archive"
+touch "${w}/share/runs/NovaSeq6000/${run}/RunInfo.xml" "${w}/share/runs/NovaSeq6000/${run}/RunParameters.xml"
+sqlite3 "${w}/empty.sqlite" "INSERT INTO Folders (FolderPath, FolderName, Status) VALUES ('runs/NovaSeq6000', '${run}', 'added');"
+fid=$(sqlite3 "${w}/empty.sqlite" "SELECT FolderID FROM Folders WHERE FolderName='${run}';")
+pre="PATH='${tmp}/bin':\$PATH; CONF_database_name=empty.sqlite; CONF_mount_transfer_savpath=sav; CONF_mount_transfer_archivepath=archive"
+params="folderpath=runs/NovaSeq6000 foldername=${run}"
+status_of() { sqlite3 "${w}/empty.sqlite" "SELECT Status FROM Folders WHERE FolderID=${fid};"; }
+action_of() { sqlite3 "${w}/empty.sqlite" "SELECT COUNT(*) FROM Actions WHERE FolderID=${fid} AND ActionName='$1';"; }
+
+got=$(run_in NCDataMngr "${w}" "${pre}; ${params} folderstatus=run_transferred; . '${repo}/NCDataMngr/tools/SetFolderStatus'" 2>&1)
+case "${got}" in
+    *"rror"*) bad "SetFolderStatus on the dump database gives an error: ${got}" ;;
+    *) ok "SetFolderStatus on the dump database runs with no error" ;;
+esac
+check "SetFolderStatus on the dump database writes Status" run_transferred "$(status_of)"
+check "SetFolderStatus on the dump database writes the Actions row" 1 "$(action_of SetFolderStatus)"
+
+got=$(run_in NCDataMngr "${w}" "${pre}; ${params}; . '${repo}/NCDataMngr/tools/SAV2archive'" 2>&1)
+case "${got}" in
+    *"rror"*) bad "SAV2archive on the dump database gives an error: ${got}" ;;
+    *) ok "SAV2archive on the dump database runs with no error" ;;
+esac
+if [ -f "${w}/share/sav/NovaSeq6000/${run}_SAV-archive.tgz" ]; then ok "SAV2archive makes the SAV archive"
+else bad "SAV2archive makes no SAV archive: ${got}"; fi
+check "SAV2archive on the dump database writes Status" sav_archived "$(status_of)"
+check "SAV2archive on the dump database writes the Actions row" 1 "$(action_of SAV2archive)"
+
+got=$(run_in NCDataMngr "${w}" "${pre}; ${params}; . '${repo}/NCDataMngr/tools/Folder2archive'" 2>&1)
+case "${got}" in
+    *"rror"*) bad "Folder2archive on the dump database gives an error: ${got}" ;;
+    *) ok "Folder2archive on the dump database runs with no error" ;;
+esac
+if [ -f "${w}/share/archive/${run}_archive.tgz" ]; then ok "Folder2archive makes the run archive"
+else bad "Folder2archive makes no run archive: ${got}"; fi
+check "Folder2archive on the dump database writes Status" run_archived "$(status_of)"
+check "Folder2archive on the dump database writes the Actions row" 1 "$(action_of Folder2archive)"
 
 if [ "${fail}" -eq 0 ]; then echo "PASS: all checks"; else echo "FAIL: see above"; fi
 exit "${fail}"

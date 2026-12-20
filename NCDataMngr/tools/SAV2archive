@@ -2,7 +2,7 @@
 
 # script: SAV2archive
 action="SAV2archive"
-actionversion="0.1; 2020-10-02"
+actionversion="0.2; 2026-12-20"
 #
 # aim: create Illumina SAV data archive and save it to ${CONF_mount_transfer_savpath}/${platform}
 
@@ -119,7 +119,7 @@ updating status for '${folderpath}/${foldername}
 */
 
 UPDATE Folders
-SET FolderStatus=$(sqlstr "${folderstatus}")
+SET Status=$(sqlstr "${folderstatus}")
 WHERE FolderID=$(sqlstr "${curdata[0]}");
 
 /*
