@@ -61,7 +61,7 @@ DROP TABLE IF EXISTS "NextCloud_Folders";
 CREATE TABLE "NextCloud_Folders" (
 	"FolderID"	INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
 	"FolderName"	TEXT NOT NULL UNIQUE,
-	"FolderType"	TEXT NOT NULL CHECK("FolderType" IN ("Runs", "RawFastq", "PpProjects", "PreTrash", "Undetermined")),
+	"FolderType"	TEXT NOT NULL CHECK("FolderType" IN ('Runs', 'RawFastq', 'PpProjects', 'PreTrash', 'Undetermined')),
 	"FolderSize"	INTEGER NOT NULL,
 	"ProjectNumber"	TEXT NOT NULL DEFAULT 'N/A',
 	"Protection"	INTEGER NOT NULL DEFAULT 0,
@@ -93,16 +93,16 @@ CREATE TABLE "version" (
 --  set key initial values     -
 -- ----------------------------
 
-INSERT INTO "main".sqlite_sequence (name, seq) VALUES ("Actions", '0');
-INSERT INTO "main".sqlite_sequence (name, seq) VALUES ("Folders", '0');
-INSERT INTO "main".sqlite_sequence (name, seq) VALUES ("NextCloud_Folders", '20000');
+INSERT INTO "main".sqlite_sequence (name, seq) VALUES ('Actions', '0');
+INSERT INTO "main".sqlite_sequence (name, seq) VALUES ('Folders', '0');
+INSERT INTO "main".sqlite_sequence (name, seq) VALUES ('NextCloud_Folders', '20000');
 /*BEGIN TRANSACTION;
 UPDATE sqlite_sequence SET seq = 20000 WHERE name = 'NextCloud_Folders';
 INSERT INTO sqlite_sequence (name,seq) SELECT 'NextCloud_Folders', 20000 WHERE NOT EXISTS 
            (SELECT changes() AS change FROM sqlite_sequence WHERE change <> 0);
 COMMIT;*/
-INSERT INTO "main".sqlite_sequence (name, seq) VALUES ("Variables", '0');
-INSERT INTO "main".sqlite_sequence (name, seq) VALUES ("version", '0');
+INSERT INTO "main".sqlite_sequence (name, seq) VALUES ('Variables', '0');
+INSERT INTO "main".sqlite_sequence (name, seq) VALUES ('version', '0');
 
 -- ----------------------------
 --  View structure for ActionView

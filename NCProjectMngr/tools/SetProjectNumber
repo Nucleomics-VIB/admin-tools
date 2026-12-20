@@ -57,9 +57,9 @@ then
 fi
 
 # check folderpath+foldername exists and get current status
-cmd="sqlite3 ${d}${databasepath}/${databasename}${d} ${q}SELECT FolderID, FolderPath, FolderName, ProjectNR FROM Folders WHERE FolderPath=${d}${folderpath}${d} AND FolderName=${d}${foldername}${d};${q}"
-# echo "# ${cmd}"
-row=$(eval ${cmd} )
+sqlq="SELECT FolderID, FolderPath, FolderName, ProjectNR FROM Folders WHERE FolderPath=$(sqlstr "${folderpath}") AND FolderName=$(sqlstr "${foldername}");"
+# echo "# ${sqlq}"
+row=$(sqlite3 "${databasepath}/${databasename}" "${sqlq}")
 # split row into array
 curdata=( $(split2array ${row}) )
 
@@ -97,9 +97,9 @@ updating size for '${folderpath}/${foldername}
 */
 
 UPDATE Folders
-SET ProjectNR=${q}${setprojnum}${q}
-WHERE FolderPath=${q}${curdata[1]}${q}
-AND FolderName=${q}${curdata[2]}${q};
+SET ProjectNR=$(sqlstr "${setprojnum}")
+WHERE FolderPath=$(sqlstr "${curdata[1]}")
+AND FolderName=$(sqlstr "${curdata[2]}");
 
 /*
 ------------------------------------------------------------------
@@ -118,11 +118,11 @@ INSERT INTO Actions
   )
 VALUES (
   ${curdata[0]},
-  ${d}${creator}${d}, 
-  ${d}${creatorversion}${d}, 
-  ${d}${ts}${d}, 
-  ${d}${action}${d}, 
-  ${d}changed from ${q}${curprojnum}${q} to ${q}${setprojnum}${q} (${a_comment})${d}
+  $(sqlstr "${creator}"),
+  $(sqlstr "${creatorversion}"),
+  $(sqlstr "${ts}"),
+  $(sqlstr "${action}"),
+  $(sqlstr "changed from ${q}${curprojnum}${q} to ${q}${setprojnum}${q} (${a_comment})")
   );
 
 -- ----------------------------------------------------------------
@@ -132,8 +132,8 @@ PRAGMA foreign_keys = false;
 END_BLOCK
 
 # else execute file and cleanup
-cmd="sqlite3 ${d}${CONF_database_path}/${CONF_database_name}${d} ${d}.read ${CONF_database_path}/tmp/cmd_${ts}.sql${d};"
-# echo "# ${cmd}"
-eval ${cmd} && rm tmp/cmd_${ts}.sql
+sqlread=".read '${CONF_database_path}/tmp/cmd_${ts}.sql'"
+# echo "# ${sqlread}"
+sqlite3 "${CONF_database_path}/${CONF_database_name}" "${sqlread}" && rm "tmp/cmd_${ts}.sql"
 
 exit 0

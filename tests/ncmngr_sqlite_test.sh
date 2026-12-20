@@ -1,19 +1,24 @@
 #!/usr/bin/env bash
 
 # script: ncmngr_sqlite_test.sh
-# check the shellcheck fixes of #20 in NCDataMngr and NCProjectMngr
-# 1. shellcheck: no SC2068 or SC2066 in the 7 files of the fix
+# check the sqlite code of NCDataMngr and NCProjectMngr (#20, #21)
+# 1. shellcheck: no SC2068 or SC2066 in the files of the #20 fix
 # 2. .botthom/verdicts.yaml: each 'places' count is the count that shellcheck gives
-# 3. the shared sqlite functions on a temporary database:
-#    field list, validDBFields with several fields, Querytable2Count/Querytable2Data
-#    with a value that has a space
-# 4. SetFolderStatus, SetProjectStatus and SetProtection: a valid value is written
-#    to the database, a value with a space ("added bad", "1 0") is refused
-# 5. UpdateAllFolderSizes: a folder path with a space gets its new size
+# 3. no SQL value in double quotes in the tools, the shared functions or the dumps (#21)
+# 4. the shared sqlite functions on a temporary database:
+#    sqlstr, csfields, delimited_fields, validDBFields, Querytable2Count/Querytable2Data
+#    with a value that has a space or a single quote
+# 5. SetFolderStatus, SetProjectStatus and SetProtection: a valid value is written,
+#    a value with a space is refused, a value with a single quote works,
+#    the Actions row is written; the allowed status comes from the real yaml file
+# 6. UpdateAllFolderSizes: a folder path with a space gets its new size
+# 7. CreateEmptyDB: the real dump gives all its tables and the version row
+# 8. AddPacbioFolders: adds a new run folder once, the second run finds it in the database
+# sqlite3 runs as installed, with no option: 3.41 and later refuse double-quoted values
 # all work happens in a temporary folder; no network, no real database
 # usage: tests/ncmngr_sqlite_test.sh (from any folder; needs bash >= 4 and sqlite3)
 #
-# Stephane Plaisance (VIB Nucleomics Core) 2026-12-20; v1.0
+# Stephane Plaisance (VIB Nucleomics Core) 2026-12-20; v1.1
 # visit our Git: https://github.com/Nucleomics-VIB
 
 set -u
@@ -37,6 +42,11 @@ bad() { echo "FAIL $1"; fail=1; }
 check() { # check <label> <expected> <got>
     if [ "$2" == "$3" ]; then ok "$1"; else bad "$1: expected '$2', got '$3'"; fi
 }
+
+echo "# $(sqlite3 --version | cut -d ' ' -f 1) and bash ${BASH_VERSION} (tools run with ${bash4})"
+if sqlite3 :memory: 'SELECT "x";' >/dev/null 2>&1; then
+    echo "NOTE this sqlite3 accepts double-quoted values: the database checks cannot find that bug here; part 3 still does"
+fi
 
 fixed_files=(
     NCDataMngr/shared/sp_sqlite_functions.sh
@@ -69,11 +79,20 @@ else
     echo "SKIP shellcheck parts: no shellcheck"
 fi
 
+# 3. no SQL value in double quotes (#21)
+# the tools wrote ${d}value${d}; only echo, usage and comment lines may still use ${d}
+n=$(grep -n '\${d}' NCDataMngr/tools/* NCProjectMngr/tools/* NCDataMngr/shared/sp_sqlite_functions.sh \
+        NCProjectMngr/shared/sp_sqlite_functions.sh | grep -cv ':[0-9]*:#')
+check "no \${d} quoting in the tools and the shared sqlite functions" 0 "${n}"
+n=$(grep -cE 'VALUES \("|IN \("' NCDataMngr/NCDataMngr_dump.sql NCProjectMngr/NCProjectDB_dump.sqlite | awk -F: '{s+=$2} END {print s}')
+check "no double-quoted value in the two dump files" 0 "${n}"
+
 # a test database with the columns the tools read
 # 'Comment' has a default value with a space: its PRAGMA row has a space in it
+# folder 3 has a single quote in its name
 make_db() { # make_db <folder>
     # the tools write their sql script to tmp/, as in the deployed folder
-    mkdir -p "$1/share/runs/my runs/run2" "$1/share/runs/run1" "$1/tmp"
+    mkdir -p "$1/share/runs/my runs/run2" "$1/share/runs/run1" "$1/share/runs/run'3" "$1/tmp" "$1/backups"
     sqlite3 "$1/test.sqlite" <<'SQL'
 CREATE TABLE Folders (
   FolderID INTEGER PRIMARY KEY,
@@ -89,26 +108,36 @@ CREATE TABLE Actions (
   ActionID INTEGER PRIMARY KEY,
   Creator TEXT, CreatorVersion TEXT, ActionDate TEXT, ActionName TEXT, Comment TEXT
 );
+CREATE TABLE Projects (
+  ProjectID INTEGER NOT NULL PRIMARY KEY,
+  Title TEXT,
+  Status TEXT
+);
 INSERT INTO Folders (FolderID, FolderPath, FolderName, FolderSize, Protection, FolderStatus)
   VALUES (1, 'runs', 'run1', 100, 0, 'added'),
-         (2, 'runs/my runs', 'run2', 200, 0, 'added');
+         (2, 'runs/my runs', 'run2', 200, 0, 'added'),
+         (3, 'runs', 'run''3', 300, 0, 'added');
+INSERT INTO Projects (ProjectID, Title, Status) VALUES (7, 'test project', 'initiated');
 SQL
 }
 
 # run_in <mngr> <folder> <bash code>: source the shared functions of <mngr>,
-# then run the code in <folder>, as the main script NCDataMngr.sh does
+# read its yaml file of allowed terms, then run the code in <folder>,
+# as the main scripts NCDataMngr.sh and NCProjectMngr.sh do
 run_in() {
     local mngr=$1 dir=$2 code=$3
     ( cd "${dir}" && q="'" d='"' "${bash4}" -c '
-        # the tools put values in double quotes; sqlite3 3.41+ refuses that by default
-        # (an older bug, outside #20): turn double-quoted strings on again for the test
-        sqlite3() { command sqlite3 -cmd ".output /dev/null" -cmd ".dbconfig dqs_dml on" -cmd ".output stdout" "$@"; }
         for f in "$1"/shared/*_functions.sh; do . "$f"; done
+        for y in allowed_status.yaml allowed_terms.yaml; do
+            [ -f "$1/${y}" ] && eval "$(parse_yaml "$1/${y}" CONF_)"
+        done
         CONF_database_path=$PWD
         CONF_database_name=test.sqlite
+        CONF_database_version=9.9
         CONF_mount_transfer_point=$PWD/share
+        CONF_mount_transfer_path=runs
         CONF_mount_point=$PWD/share
-        CONF_folder_status="added sav_archived run_archived run_transferred pre_trashed"
+        CONF_pacbio_sequel=PacBio
         CONF_duc_access=nuc1local
         eval "$2"' _ "${repo}/${mngr}" "${code}" )
 }
@@ -117,48 +146,130 @@ for mngr in NCDataMngr NCProjectMngr; do
     w=${tmp}/${mngr}
     mkdir -p "${w}"
     make_db "${w}"
+    fields="FolderID FolderPath FolderName FolderSize Protection FolderStatus Comment"
 
-    # 3. shared sqlite functions
+    # 4. shared sqlite functions
+    got=$(run_in "${mngr}" "${w}" "sqlstr \"o'brien\"")
+    check "${mngr}: sqlstr doubles a single quote" "'o''brien'" "${got}"
+    got=$(run_in "${mngr}" "${w}" 'csfields Folders')
+    check "${mngr}: csfields" "${fields// /,}" "${got}"
+    got=$(run_in "${mngr}" "${w}" 'delimited_fields Folders ";"')
+    check "${mngr}: delimited_fields with ';'" "${fields// /;}" "${got}"
     got=$(run_in "${mngr}" "${w}" 'delimited_fields Folders " "')
-    check "${mngr}: delimited_fields" "FolderID FolderPath FolderName FolderSize Protection FolderStatus Comment" "${got}"
+    check "${mngr}: delimited_fields with ' '" "${fields}" "${got}"
     run_in "${mngr}" "${w}" 'validDBFields Folders "FolderID=1 FolderName=run1 FolderSize=5"' >/dev/null
     check "${mngr}: validDBFields accepts 3 valid fields" 0 $?
     got=$(run_in "${mngr}" "${w}" 'validDBFields Folders "FolderID=1 BAD=x"')
     check "${mngr}: validDBFields refuses field BAD" "# BAD is not a valid 'Folders' field" "${got}"
-    got=$(run_in "${mngr}" "${w}" 'Querytable2Count Folders "FolderPath=runs/my runs" FolderName=run2')
+    got=$(run_in "${mngr}" "${w}" 'Querytable2Count Folders "FolderPath=runs/my runs" FolderName=run2' 2>&1)
     check "${mngr}: Querytable2Count with a space in the value" 1 "${got}"
-    got=$(run_in "${mngr}" "${w}" 'Querytable2Data Folders "FolderPath=runs/my runs" FolderName=run2')
+    got=$(run_in "${mngr}" "${w}" 'Querytable2Data Folders "FolderPath=runs/my runs" FolderName=run2' 2>&1)
     check "${mngr}: Querytable2Data with a space in the value" "2|runs/my runs|run2|200|0|added|no comment" "${got}"
+    got=$(run_in "${mngr}" "${w}" "Querytable2Count Folders FolderPath=runs \"FolderName=run'3\"" 2>&1)
+    check "${mngr}: Querytable2Count with a single quote in the value" 1 "${got}"
+    got=$(run_in "${mngr}" "${w}" 'Querytable2Count Folders FolderPath=runs FolderName=nothing' 2>&1)
+    check "${mngr}: Querytable2Count finds no row for an unknown name" 0 "${got}"
 
-    # 4. status and protection tools
-    statustool=SetFolderStatus
-    [ "${mngr}" == NCProjectMngr ] && statustool=SetProjectStatus
-    got=$(run_in "${mngr}" "${w}" "folderpath=runs foldername=run1 folderstatus='added bad'; . '${repo}/${mngr}/tools/${statustool}'" 2>&1)
-    case "${got}" in
-        *"is not a valid status"*) ok "${mngr}: ${statustool} refuses 'added bad'" ;;
-        *) bad "${mngr}: ${statustool} accepts 'added bad': ${got}" ;;
-    esac
-    run_in "${mngr}" "${w}" "folderpath=runs foldername=run1 folderstatus=run_archived; . '${repo}/${mngr}/tools/${statustool}'" >/dev/null 2>&1
-    check "${mngr}: ${statustool} writes run_archived" run_archived \
-        "$(sqlite3 "${w}/test.sqlite" "SELECT FolderStatus FROM Folders WHERE FolderID=1;")"
+    # 5. status and protection tools on the Folders table
+    if [ "${mngr}" == NCDataMngr ]; then
+        tool=${repo}/${mngr}/tools/SetFolderStatus
+        got=$(run_in "${mngr}" "${w}" "folderpath=runs foldername=run1 folderstatus='added bad'; . '${tool}'" 2>&1)
+        case "${got}" in
+            *"is not a valid status"*) ok "${mngr}: SetFolderStatus refuses 'added bad'" ;;
+            *) bad "${mngr}: SetFolderStatus accepts 'added bad': ${got}" ;;
+        esac
+        got=$(run_in "${mngr}" "${w}" "folderpath=runs foldername=run1 folderstatus=run_archived; . '${tool}'" 2>&1)
+        check "${mngr}: SetFolderStatus runs with no error" "" "${got}"
+        check "${mngr}: SetFolderStatus writes run_archived" run_archived \
+            "$(sqlite3 "${w}/test.sqlite" "SELECT FolderStatus FROM Folders WHERE FolderID=1;")"
+        run_in "${mngr}" "${w}" "folderpath=runs foldername=\"run'3\" folderstatus=run_archived comment=\"it's done\"; . '${tool}'" >/dev/null 2>&1
+        check "${mngr}: SetFolderStatus writes a folder with a single quote" run_archived \
+            "$(sqlite3 "${w}/test.sqlite" "SELECT FolderStatus FROM Folders WHERE FolderID=3;")"
+        check "${mngr}: SetFolderStatus writes the Actions row" \
+            "SetFolderStatus|changed from 'added' to 'run_archived' (it's done)" \
+            "$(sqlite3 "${w}/test.sqlite" "SELECT ActionName, Comment FROM Actions WHERE FolderID=3;")"
+    fi
 
-    got=$(run_in "${mngr}" "${w}" "folderpath=runs foldername=run1 protection='1 0'; . '${repo}/${mngr}/tools/SetProtection'" 2>&1)
+    tool=${repo}/${mngr}/tools/SetProtection
+    got=$(run_in "${mngr}" "${w}" "folderpath=runs foldername=run1 protection='1 0'; . '${tool}'" 2>&1)
     case "${got}" in
         *"is not a valid value"*) ok "${mngr}: SetProtection refuses '1 0'" ;;
         *) bad "${mngr}: SetProtection accepts '1 0': ${got}" ;;
     esac
-    run_in "${mngr}" "${w}" "folderpath=runs foldername=run1 protection=1; . '${repo}/${mngr}/tools/SetProtection'" >/dev/null 2>&1
+    run_in "${mngr}" "${w}" "folderpath=runs foldername=run1 protection=1; . '${tool}'" >/dev/null 2>&1
     check "${mngr}: SetProtection writes 1" 1 \
         "$(sqlite3 "${w}/test.sqlite" "SELECT Protection FROM Folders WHERE FolderID=1;")"
+    check "${mngr}: SetProtection writes the Actions row" "SetFolderProtection|changed from '0' to '1' ()" \
+        "$(sqlite3 "${w}/test.sqlite" "SELECT ActionName, Comment FROM Actions WHERE FolderID=1 AND ActionName='SetFolderProtection';")"
+
+    # 5. SetProjectStatus on the Projects table (NCProjectMngr only)
+    if [ "${mngr}" == NCProjectMngr ]; then
+        tool=${repo}/${mngr}/tools/SetProjectStatus
+        got=$(run_in "${mngr}" "${w}" "projectid=7 status='wetlab bad'; . '${tool}'" 2>&1)
+        case "${got}" in
+            *"is not a valid status"*) ok "${mngr}: SetProjectStatus refuses 'wetlab bad'" ;;
+            *) bad "${mngr}: SetProjectStatus accepts 'wetlab bad': ${got}" ;;
+        esac
+        got=$(run_in "${mngr}" "${w}" "projectid='7 or 1=1' status=delivered; . '${tool}'" 2>&1)
+        case "${got}" in
+            *"is not a valid ProjectID"*) ok "${mngr}: SetProjectStatus refuses ProjectID '7 or 1=1'" ;;
+            *) bad "${mngr}: SetProjectStatus accepts ProjectID '7 or 1=1': ${got}" ;;
+        esac
+        got=$(run_in "${mngr}" "${w}" "projectid=8 status=delivered; . '${tool}'" 2>&1)
+        case "${got}" in
+            *"no project with ProjectID 8"*) ok "${mngr}: SetProjectStatus refuses an unknown ProjectID" ;;
+            *) bad "${mngr}: SetProjectStatus accepts the unknown ProjectID 8: ${got}" ;;
+        esac
+        run_in "${mngr}" "${w}" "projectid=7 status=delivered; . '${tool}'" >/dev/null 2>&1
+        check "${mngr}: SetProjectStatus writes delivered (a status of allowed_terms.yaml)" delivered \
+            "$(sqlite3 "${w}/test.sqlite" "SELECT Status FROM Projects WHERE ProjectID=7;")"
+    fi
 done
 
-# 5. UpdateAllFolderSizes (NCDataMngr only): the DUC size comes from a stub
+# 6. UpdateAllFolderSizes (NCDataMngr only): the DUC size comes from a stub
 w=${tmp}/NCDataMngr
 run_in NCDataMngr "${w}" "get_folder_size_local() { echo 999; }; . '${repo}/NCDataMngr/tools/UpdateAllFolderSizes'" >/dev/null 2>&1
 check "UpdateAllFolderSizes: new size for 'runs/my runs/run2'" 999 \
     "$(sqlite3 "${w}/test.sqlite" "SELECT FolderSize FROM Folders WHERE FolderID=2;")"
 check "UpdateAllFolderSizes: new size for 'runs/run1'" 999 \
     "$(sqlite3 "${w}/test.sqlite" "SELECT FolderSize FROM Folders WHERE FolderID=1;")"
+check "UpdateAllFolderSizes: new size for \"runs/run'3\"" 999 \
+    "$(sqlite3 "${w}/test.sqlite" "SELECT FolderSize FROM Folders WHERE FolderID=3;")"
+
+# 7. CreateEmptyDB from the real dump of each manager
+for mngr in NCDataMngr NCProjectMngr; do
+    w=${tmp}/${mngr}
+    dump=${repo}/NCDataMngr/NCDataMngr_dump.sql; version=9.9; table=NextCloud_Folders
+    if [ "${mngr}" == NCProjectMngr ]; then
+        dump=${repo}/NCProjectMngr/NCProjectDB_dump.sqlite; version=1.1; table=Projects
+    fi
+    got=$(run_in "${mngr}" "${w}" "CONF_database_name=empty.sqlite CONF_database_dump='${dump}'; . '${repo}/${mngr}/tools/CreateEmptyDB'" 2>&1)
+    case "${got}" in
+        *"rror"*) bad "${mngr}: CreateEmptyDB gives an error: ${got}" ;;
+        *) ok "${mngr}: CreateEmptyDB runs with no error" ;;
+    esac
+    check "${mngr}: CreateEmptyDB makes the table ${table}" 1 \
+        "$(sqlite3 "${w}/empty.sqlite" "SELECT COUNT(*) FROM sqlite_master WHERE name='${table}';")"
+    check "${mngr}: CreateEmptyDB writes the version row (the last row)" "${version}" \
+        "$(sqlite3 "${w}/empty.sqlite" "SELECT vnum FROM version ORDER BY rowid DESC LIMIT 1;")"
+done
+
+# 8. AddPacbioFolders on the database that CreateEmptyDB made from the real dump
+w=${tmp}/NCDataMngr
+mkdir -p "${w}/share/runs/PacBio/r1/r54094_20200101_120000_exp12'34"
+add="CONF_database_name=empty.sqlite; get_folder_size_local() { echo 555; }; . '${repo}/NCDataMngr/tools/AddPacbioFolders'"
+run_in NCDataMngr "${w}" "${add}" >/dev/null 2>&1
+check "AddPacbioFolders: adds the run folder" "runs/PacBio/r1|r54094_20200101_120000_exp12'34|555|exp12'34|added" \
+    "$(sqlite3 "${w}/empty.sqlite" "SELECT FolderPath, FolderName, FolderSize, ProjectNR, Status FROM Folders;")"
+check "AddPacbioFolders: writes the Actions row" "1|AddPacbioFolders" \
+    "$(sqlite3 "${w}/empty.sqlite" "SELECT FolderID, ActionName FROM Actions;")"
+got=$(run_in NCDataMngr "${w}" "${add}" 2>&1)
+case "${got}" in
+    *"already in the DB"*) ok "AddPacbioFolders: the second run finds the folder in the database" ;;
+    *) bad "AddPacbioFolders: the second run does not find the folder: ${got}" ;;
+esac
+check "AddPacbioFolders: the second run adds no row" 1 \
+    "$(sqlite3 "${w}/empty.sqlite" "SELECT COUNT(*) FROM Folders;")"
 
 if [ "${fail}" -eq 0 ]; then echo "PASS: all checks"; else echo "FAIL: see above"; fi
 exit "${fail}"

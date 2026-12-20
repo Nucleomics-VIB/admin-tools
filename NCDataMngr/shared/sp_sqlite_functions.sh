@@ -13,12 +13,23 @@
 # add to actions relying on relation at each sqlite3 call 'PRAGMA foreign_keys = ON'
 
 #--------------------------------------------------------------------------------------
+# quote a value for sqlite: put it in single quotes and double each single quote in it
+# sqlite3 3.41 and later reads a double-quoted value as a column name (#21)
+# example: sqlstr "o'brien" => 'o''brien'
+
+function sqlstr() # quote a value for sqlite: 'value', with each ' doubled
+{
+  local s=${1//\'/\'\'}
+  printf "'%s'" "${s}"
+}
+
+
+#--------------------------------------------------------------------------------------
 # get the version of the current DB
 
 function DBversion() # get the version of the current DB
 {
-  cmd="sqlite3 ${d}${CONF_database_path}/${CONF_database_name}${d} 'SELECT * FROM version;'"
-  eval "${cmd}"
+  sqlite3 "${CONF_database_path}/${CONF_database_name}" 'SELECT * FROM version;'
 }
 
 
@@ -29,8 +40,7 @@ function DBversion() # get the version of the current DB
 function listfields() # get the list of fields in a sqlite table
 {
   table=$1
-  cmd="sqlite3 ${d}${CONF_database_path}/${CONF_database_name}${d} 'PRAGMA table_info("${table}");'"
-  eval "${cmd}" | tr "\r" "\n"
+  sqlite3 "${CONF_database_path}/${CONF_database_name}" "PRAGMA table_info(${table});" | tr "\r" "\n"
 }
 
 
@@ -49,7 +59,9 @@ function csfields () # get the list of fields in a sqlite table and return csv o
     IFS='|' read -r -a a <<< "${f}"
     fields+=( "${a[1]}" )
   done
-  echo $(local IFS=',' echo "${fields[*]}")
+  # join with ',' (the first character of IFS)
+  local IFS=','
+  echo "${fields[*]}"
 }
 
 
@@ -68,7 +80,9 @@ function delimited_fields() # call csfields on table '$1' and return with specif
     IFS='|' read -r -a a <<< "${f}"
     fields+=( "${a[1]}" )
   done
-  echo $(IFS="${delim}" echo "${fields[*]}")
+  # join with the delimiter (the first character of IFS)
+  local IFS="${delim}"
+  echo "${fields[*]}"
 }
 
 
@@ -124,26 +138,23 @@ function Querytable2Count() # send a query on a table + fields and return the ro
   table=$1
   shift
   query=( "$@" ); # an array of value pairs field=value to build a table row
-  q="'"
-  d='"'
-  
+
   # build base sqlite SELECT call
   sqlq="SELECT COUNT(*) FROM ${table} WHERE "
 
   # add WHERE clause(s)
   wherec=""
   for kv_pair in "${query[@]}"; do
-    # split one pair to the two arrays
-    IFS='=' read -r -a spl <<< "${kv_pair}"
-    # add to both arrays
-    wherec="${wherec} AND ${spl[0]}=${d}${spl[1]}${d}"
+    # split one pair at the first '=': the value can hold a '=' or a space
+    key=${kv_pair%%=*}
+    value=${kv_pair#*=}
+    wherec="${wherec} AND ${key}=$(sqlstr "${value}")"
   done
 
   # concatenate run and return count
   sqlq=${sqlq}${wherec# AND }
-  cmd="sqlite3 ${d}${CONF_database_path}/${CONF_database_name}${d} ${q}${sqlq}${q};"
-  # echo "# ${cmd}"
-  eval "${cmd}"
+  # echo "# ${sqlq}"
+  sqlite3 "${CONF_database_path}/${CONF_database_name}" "${sqlq};"
 }
 
 
@@ -159,26 +170,23 @@ function Querytable2Data() # send a query on a table + fields and return the fil
   table=$1
   shift
   query=( "$@" ); # an array of value pairs field=value to build a table row
-  q="'"
-  d='"'
-  
+
   # build base sqlite SELECT call
   sqlq="SELECT * FROM ${table} WHERE "
 
   # add WHERE clause(s)
   wherec=""
   for kv_pair in "${query[@]}"; do
-    # split one pair to the two arrays
-    IFS='=' read -r -a spl <<< "${kv_pair}"
-    # add to both arrays
-    wherec="${wherec} AND ${spl[0]}=${d}${spl[1]}${d}"
+    # split one pair at the first '=': the value can hold a '=' or a space
+    key=${kv_pair%%=*}
+    value=${kv_pair#*=}
+    wherec="${wherec} AND ${key}=$(sqlstr "${value}")"
   done
 
   # concatenate run and return count
   sqlq=${sqlq}${wherec# AND }
-  cmd="sqlite3 ${d}${CONF_database_path}/${CONF_database_name}${d} ${q}${sqlq}${q};"
-  # echo "# ${cmd}"
-  eval "${cmd}"
+  # echo "# ${sqlq}"
+  sqlite3 "${CONF_database_path}/${CONF_database_name}" "${sqlq};"
 }
 
 #--------------------------------------------------------------------------------------
