@@ -88,9 +88,9 @@ file_exists ${mountpoint}/${mountarchivepath}/${foldername}_archive_created \
   || { cd ${curdir}; >&2 echo "# archiving Folder failed, please check"; exit 1; }
 
 # check folderpath+foldername exists and get current status
-cmd="sqlite3 ${d}${databasepath}/${databasename}${d} ${q}SELECT FolderID, FolderPath, FolderName, FolderStatus FROM Folders WHERE FolderPath=${d}${folderpath}${d} AND FolderName=${d}${foldername}${d};${q}"
-echo "# ${cmd}"
-row=$(eval ${cmd} )
+sqlq="SELECT FolderID, FolderPath, FolderName, FolderStatus FROM Folders WHERE FolderPath=$(sqlstr "${folderpath}") AND FolderName=$(sqlstr "${foldername}");"
+echo "# ${sqlq}"
+row=$(sqlite3 "${databasepath}/${databasename}" "${sqlq}")
 # split row into array
 curdata=( $(split2array ${row}) )
 
@@ -117,8 +117,8 @@ updating status for '${folderpath}/${foldername}'
 */
 
 UPDATE Folders
-SET FolderStatus=${q}${folderstatus}${q}
-WHERE FolderID=${q}${folderid}${q};
+SET FolderStatus=$(sqlstr "${folderstatus}")
+WHERE FolderID=$(sqlstr "${folderid}");
 
 /*
 ------------------------------------------------------------------
@@ -137,11 +137,11 @@ INSERT INTO Actions
   )
 VALUES (
   ${folderid},
-  ${d}${creator}${d}, 
-  ${d}${creatorversion}${d}, 
-  ${d}${ts}${d}, 
-  ${d}${action}${d}, 
-  ${d}full raw run archive${d}
+  $(sqlstr "${creator}"),
+  $(sqlstr "${creatorversion}"),
+  $(sqlstr "${ts}"),
+  $(sqlstr "${action}"),
+  $(sqlstr "full raw run archive")
   );
 
 -- ----------------------------------------------------------------
@@ -151,8 +151,8 @@ PRAGMA foreign_keys = false;
 END_BLOCK
 
 # execute file and cleanup
-cmd="sqlite3 ${d}${CONF_database_path}/${CONF_database_name}${d} ${d}.read ${CONF_database_path}/tmp/cmd_${ts}.sql${d};"
-# echo "# ${cmd}"
-eval ${cmd} && rm tmp/cmd_${ts}.sql
+sqlread=".read '${CONF_database_path}/tmp/cmd_${ts}.sql'"
+# echo "# ${sqlread}"
+sqlite3 "${CONF_database_path}/${CONF_database_name}" "${sqlread}" && rm "tmp/cmd_${ts}.sql"
 
 exit 0

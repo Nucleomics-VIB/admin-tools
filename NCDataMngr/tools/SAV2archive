@@ -92,9 +92,9 @@ file_exists ${mountpoint}/${mountsavpath}/${platform}/${foldername}_SAV-archive_
   || { cd ${curdir}; >&2 echo "# archiving SAV data failed, please check"; exit 1; }
 
 # check folderpath+foldername exists and get current status
-cmd="sqlite3 ${d}${databasepath}/${databasename}${d} ${q}SELECT FolderID, FolderPath, FolderName FROM Folders WHERE FolderPath=${d}${folderpath}${d} AND FolderName=${d}${foldername}${d};${q}"
-# echo "# ${cmd}"
-row=$(eval ${cmd} )
+sqlq="SELECT FolderID, FolderPath, FolderName FROM Folders WHERE FolderPath=$(sqlstr "${folderpath}") AND FolderName=$(sqlstr "${foldername}");"
+# echo "# ${sqlq}"
+row=$(sqlite3 "${databasepath}/${databasename}" "${sqlq}")
 # split row into array
 curdata=( $(split2array ${row}) )
 
@@ -119,8 +119,8 @@ updating status for '${folderpath}/${foldername}
 */
 
 UPDATE Folders
-SET FolderStatus=${q}${folderstatus}${q}
-WHERE FolderID=${q}${curdata[0]}${q};
+SET FolderStatus=$(sqlstr "${folderstatus}")
+WHERE FolderID=$(sqlstr "${curdata[0]}");
 
 /*
 ------------------------------------------------------------------
@@ -139,11 +139,11 @@ INSERT INTO Actions
   )
 VALUES (
   ${curdata[0]},
-  ${d}${creator}${d}, 
-  ${d}${creatorversion}${d}, 
-  ${d}${ts}${d}, 
-  ${d}${action}${d}, 
-  ${d}archive without Thumbnail_Images${d}
+  $(sqlstr "${creator}"),
+  $(sqlstr "${creatorversion}"),
+  $(sqlstr "${ts}"),
+  $(sqlstr "${action}"),
+  $(sqlstr "archive without Thumbnail_Images")
   );
 
 -- ----------------------------------------------------------------
@@ -153,8 +153,8 @@ PRAGMA foreign_keys = false;
 END_BLOCK
 
 # else execute file and cleanup
-cmd="sqlite3 ${d}${CONF_database_path}/${CONF_database_name}${d} ${d}.read ${CONF_database_path}/tmp/cmd_${ts}.sql${d};"
-# echo "# ${cmd}"
-eval ${cmd} && rm tmp/cmd_${ts}.sql
+sqlread=".read '${CONF_database_path}/tmp/cmd_${ts}.sql'"
+# echo "# ${sqlread}"
+sqlite3 "${CONF_database_path}/${CONF_database_name}" "${sqlread}" && rm "tmp/cmd_${ts}.sql"
 
 exit 0

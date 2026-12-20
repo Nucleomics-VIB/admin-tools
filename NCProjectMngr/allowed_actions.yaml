@@ -14,7 +14,7 @@ ListOptions:
 CreateEmptyDB:
   usage: Creates a sqlite2 database based on the dump file defined in 'run_config.yaml' as '${CONF_database_dump}'
 SetProjectStatus:
-  usage: Changes the status of a project with one of the choices from 'allowed_status.yaml'
+  usage: Changes the Status of a project in the Projects table, with -p projectid=<ProjectID> -p status=<status>; the status is one of project status in allowed_terms.yaml
 SetProtection:
   usage: Changes the protection status of a Folder record (value can be 0 for unprotected or 1 for protected)
 SetDeliveryDate:

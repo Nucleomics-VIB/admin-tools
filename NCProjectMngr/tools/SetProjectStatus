@@ -1,136 +1,70 @@
 #!/bin/bash
 
-# script: SetFolderStatus
-action="SetFolderStatus"
-actionversion="1.0; 2020-10-02"
+# script: SetProjectStatus
+action="SetProjectStatus"
+actionversion="1.1; 2026-12-20"
 #
-# aim: manually set Folder Status for a given FolderName + FolderName
+# aim: manually set the Status of a project in the Projects table
+# the status must be one of 'project: status:' in allowed_terms.yaml (CONF_project_status)
+# the project database has no Actions table: the change is not logged in the database
+#
+# Stephane Plaisance (VIB Nucleomics Core) 2020-10-02; v1.1 2026-12-20 (#21: Projects table)
 
-usage='# Usage: '${scriptname}' -a '${action}' -p folderpath=<FolderPath> -p foldername=<FolderName> -p folderstatus=<new status>
-optionally add -p comment=<comment>
+usage='# Usage: '${scriptname}' -a '${action}' -p projectid=<ProjectID> -p status=<new status>
 # script version '${actionversion}
-
-########################################################################
-# Edit local variables here if necessary
-
-# passed though ${opt_actparams[@]}
-a_comment=${comment:-""}
 
 ####################### no edits below this line #######################
 
-# sqlite3 and share variables
+# sqlite3 variables
 databasepath=${CONF_database_path}
 databasename=${CONF_database_name}
-mountpoint=${CONF_mount_point}
-mountpath=${CONF_mount_path}
 
-# timestamp for tmp file
-ts=$(date +%s)
-lts=$(date -r ${ts})
-
-# creator
-creator=${action}
-creatorversion=${actionversion}
-
-# Folderpath provided via ${opt_actparams[@]} ?
-if [ -z "${folderpath}" ]
+# ProjectID provided via ${opt_actparams[@]} ?
+if [ -z "${projectid}" ]
 then
-  echo "# no Folder Path provided"
+  echo "# no ProjectID provided"
   echo "${usage}"
   exit 1
 fi
 
-# FolderName provided via ${opt_actparams[@]} ?
-if [ -z "${foldername}" ]
+# ProjectID is an integer
+if ! [[ "${projectid}" =~ ^[0-9]+$ ]]
 then
-  echo "# no Folder Name provided"
-  echo "${usage}"
+  >&2 echo "# ${q}${projectid}${q} is not a valid ProjectID (an integer)"
   exit 1
 fi
 
 # Status provided via ${opt_actparams[@]} ?
-if [ -z "${folderstatus}" ]
+if [ -z "${status}" ]
 then
-  echo "# no FolderStatus provided"
+  echo "# no Status provided"
   echo "${usage}"
   exit 1
 fi
 
-# check valid status against ${CONF_folder_status[@]}
-# CONF_folder_status is one space-separated string from the yaml file: split it into an array
-read -r -a allowed_status <<< "${CONF_folder_status}"
-inArray "${folderstatus}" "${allowed_status[@]}" || \
-  { >&2 echo "# ${q}${folderstatus}${q} is not a valid status of ${q}$(join_by "," "${allowed_status[@]}")${q}, see allowed_status.yaml"; exit 1; }
+# check valid status against ${CONF_project_status}
+# CONF_project_status is one space-separated string from allowed_terms.yaml: split it into an array
+read -r -a allowed_status <<< "${CONF_project_status}"
+inArray "${status}" "${allowed_status[@]}" || \
+  { >&2 echo "# ${q}${status}${q} is not a valid status of ${q}$(join_by "," "${allowed_status[@]}")${q}, see allowed_terms.yaml"; exit 1; }
 
-# check folderpath+foldername exists and get current status
-cmd="sqlite3 ${d}${databasepath}/${databasename}${d} ${q}SELECT FolderID, FolderPath, FolderName, FolderStatus FROM Folders WHERE FolderPath=${d}${folderpath}${d} AND FolderName=${d}${foldername}${d};${q}"
-# echo "# ${cmd}"
-row=$(eval ${cmd} )
-# split row into array
-curdata=( $(split2array ${row}) )
+# check that the project exists and get its current status
+sqlq="SELECT COUNT(*) FROM Projects WHERE ProjectID=${projectid};"
+count=$(sqlite3 "${databasepath}/${databasename}" "${sqlq}")
+[ "${count}" == "1" ] || { >&2 echo "# no project with ProjectID ${projectid}"; exit 1; }
 
-# test if FolderStatus is unchanged
-[ "${folderstatus}" == "${curdata[3]}" ] && { >&2 echo "# already in that status, quitting"; exit 0; }
+sqlq="SELECT Status FROM Projects WHERE ProjectID=${projectid};"
+curstatus=$(sqlite3 "${databasepath}/${databasename}" "${sqlq}")
 
-# prepare a SQL script to set the Folder Status in the DB 
-# and add action record in a single sqlite3 session
-# write script file header
+# test if Status is unchanged
+[ "${status}" == "${curstatus}" ] && { >&2 echo "# already in that status, quitting"; exit 0; }
 
-cat << END_BLOCK >> tmp/cmd_${ts}.sql
-/*
-------------------------------------------------------------------
-written by '${action}'
-date: '${lts}'
-ts: '${ts}'
-------------------------------------------------------------------
-*/
+# set the new status
+sqlq="UPDATE Projects SET Status=$(sqlstr "${status}") WHERE ProjectID=${projectid};"
+# echo "# ${sqlq}"
+sqlite3 "${databasepath}/${databasename}" "${sqlq}" \
+  || { >&2 echo "# could not set the status of project ${projectid}"; exit 1; }
 
-PRAGMA foreign_keys = false;
-
-/*
-------------------------------------------------------------------
-updating size for '${folderpath}/${foldername}
-------------------------------------------------------------------
-*/
-
-UPDATE Folders
-SET FolderStatus=${q}${folderstatus}${q}
-WHERE FolderPath=${q}${curdata[1]}${q}
-AND FolderName=${q}${curdata[2]}${q};
-
-/*
-------------------------------------------------------------------
-adding data in Actions for ${folderpath}/${foldername}
-------------------------------------------------------------------
-*/
-
-INSERT INTO Actions 
-  (
-  FolderID,
-  Creator, 
-  CreatorVersion, 
-  ActionDate, 
-  ActionName, 
-  Comment
-  )
-VALUES (
-  ${curdata[0]},
-  ${d}${creator}${d}, 
-  ${d}${creatorversion}${d}, 
-  ${d}${ts}${d}, 
-  ${d}${action}${d}, 
-  ${d}changed from ${q}${curdata[3]}${q} to ${q}${folderstatus}${q} (${a_comment})${d}
-  );
-
--- ----------------------------------------------------------------
-
-PRAGMA foreign_keys = false;
-
-END_BLOCK
-
-# else execute file and cleanup
-cmd="sqlite3 ${d}${CONF_database_path}/${CONF_database_name}${d} ${d}.read ${CONF_database_path}/tmp/cmd_${ts}.sql${d};"
-# echo "# ${cmd}"
-eval ${cmd} && rm tmp/cmd_${ts}.sql
+echo "# project ${projectid}: status changed from ${q}${curstatus}${q} to ${q}${status}${q}"
 
 exit 0

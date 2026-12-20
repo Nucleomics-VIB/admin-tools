@@ -103,9 +103,9 @@ updating size for ${curdata[1]}/${curdata[2]}
 */
 
 UPDATE Folders
-SET FolderSize=${q}${foldersize}${q}
-WHERE FolderPath=${q}${curdata[1]}${q}
-AND FolderName=${q}${curdata[2]}${q};
+SET FolderSize=$(sqlstr "${foldersize}")
+WHERE FolderPath=$(sqlstr "${curdata[1]}")
+AND FolderName=$(sqlstr "${curdata[2]}");
 
 /*
 ------------------------------------------------------------------
@@ -124,11 +124,11 @@ INSERT INTO Actions
   )
 VALUES (
   ${curdata[0]},
-  ${d}${creator}${d}, 
-  ${d}${creatorversion}${d}, 
-  ${d}${ts}${d}, 
-  ${d}${action}${d}, 
-  ${d}changed from ${q}${curdata[3]}${q} to ${q}${foldersize}${q} (${a_comment})${d}
+  $(sqlstr "${creator}"),
+  $(sqlstr "${creatorversion}"),
+  $(sqlstr "${ts}"),
+  $(sqlstr "${action}"),
+  $(sqlstr "changed from ${q}${curdata[3]}${q} to ${q}${foldersize}${q} (${a_comment})")
   );
 
 -- ----------------------------------------------------------------
@@ -144,8 +144,8 @@ echo "PRAGMA foreign_keys = false;" >> tmp/cmd_${ts}.sql
 ((changed)) || { >&2 echo "# no size changes found, quitting"; rm tmp/cmd_${ts}.sql; exit 0; }
 
 # else execute file and cleanup
-cmd="sqlite3 ${d}${CONF_database_path}/${CONF_database_name}${d} ${d}.read ${CONF_database_path}/tmp/cmd_${ts}.sql${d};"
-# echo "# ${cmd}"
-eval ${cmd} && rm tmp/cmd_${ts}.sql
+sqlread=".read '${CONF_database_path}/tmp/cmd_${ts}.sql'"
+# echo "# ${sqlread}"
+sqlite3 "${CONF_database_path}/${CONF_database_name}" "${sqlread}" && rm "tmp/cmd_${ts}.sql"
 
 exit 0

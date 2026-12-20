@@ -166,22 +166,22 @@ INSERT OR IGNORE INTO Folders
   Comment
   )
 VALUES (
-  ${d}${creator}${d}, 
-  ${d}${creatorversion}${d}, 
-  ${d}${actiondate}${d}, 
-  ${d}${folderpath}${d}, 
-  ${d}${foldername}${d}, 
-  ${d}${foldersize}${d}, 
-  ${d}${protection}${d}, 
-  ${d}${platform}${d}, 
-  ${d}${rdate}${d}, 
-  ${d}${deviceid}${d}, 
-  ${d}${runnum}${d}, 
-  ${d}${flowcellid}${d}, 
-  ${d}${projnum}${d}, 
-  ${d}${status}${d}, 
-  ${d}${deliverydate}${d}, 
-  ${d}${comment}${d}
+  $(sqlstr "${creator}"),
+  $(sqlstr "${creatorversion}"),
+  $(sqlstr "${actiondate}"),
+  $(sqlstr "${folderpath}"),
+  $(sqlstr "${foldername}"),
+  $(sqlstr "${foldersize}"),
+  $(sqlstr "${protection}"),
+  $(sqlstr "${platform}"),
+  $(sqlstr "${rdate}"),
+  $(sqlstr "${deviceid}"),
+  $(sqlstr "${runnum}"),
+  $(sqlstr "${flowcellid}"),
+  $(sqlstr "${projnum}"),
+  $(sqlstr "${status}"),
+  $(sqlstr "${deliverydate}"),
+  $(sqlstr "${comment}")
   );
 
 /*
@@ -201,11 +201,11 @@ INSERT OR IGNORE INTO Actions
   )
 VALUES (
   last_insert_rowid(),
-  ${d}${creator}${d}, 
-  ${d}${creatorversion}${d}, 
-  ${d}${actiondate}${d}, 
-  ${d}${action}${d}, 
-  ${d}${comment}${d}
+  $(sqlstr "${creator}"),
+  $(sqlstr "${creatorversion}"),
+  $(sqlstr "${actiondate}"),
+  $(sqlstr "${action}"),
+  $(sqlstr "${comment}")
   );
 
 -- ----------------------------------------------------------------
@@ -220,8 +220,8 @@ done
 echo "PRAGMA foreign_keys = false;" >> tmp/cmd_${ts}.sql
 
 # execute file and cleanup
-cmd="sqlite3 ${d}${CONF_database_path}/${CONF_database_name}${d} ${d}.read ${CONF_database_path}/tmp/cmd_${ts}.sql${d};"
-# echo "# ${cmd}"
-eval ${cmd} && rm tmp/cmd_${ts}.sql
+sqlread=".read '${CONF_database_path}/tmp/cmd_${ts}.sql'"
+# echo "# ${sqlread}"
+sqlite3 "${CONF_database_path}/${CONF_database_name}" "${sqlread}" && rm "tmp/cmd_${ts}.sql"
 
 exit 0

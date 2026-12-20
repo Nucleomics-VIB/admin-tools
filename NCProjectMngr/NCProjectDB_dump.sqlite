@@ -151,7 +151,7 @@ CREATE TABLE "Variables" (
 	 "name" TEXT(255,0),
 	 "value" TEXT(255,0)
 );
-INSERT INTO "main".sqlite_sequence (name, seq) VALUES ("Variables", '0');
+INSERT INTO "main".sqlite_sequence (name, seq) VALUES ('Variables', '0');
 
 -- ----------------------------
 --  Table structure for Workflows
