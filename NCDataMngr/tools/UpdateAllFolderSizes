@@ -52,16 +52,17 @@ PRAGMA foreign_keys = false;
 ' > tmp/cmd_${ts}.sql
 
 # get ALL FolderID, FolderPath, FolderName, FolderSize from database into array
-declare -a curcont=( $(sqlite3 "${databasepath}/${databasename}" 'SELECT FolderID, FolderPath, FolderName, FolderSize FROM Folders;') )
+# one row per line (FolderID|FolderPath|FolderName|FolderSize), so a path with spaces stays whole
+mapfile -t curcont < <(sqlite3 "${databasepath}/${databasename}" 'SELECT FolderID, FolderPath, FolderName, FolderSize FROM Folders;')
 
 # found records with changed size
 changed=0
 
 # parse list and check for changes
-for row in ${curcont[@]}
+for row in "${curcont[@]}"
 do
-# split row into array
-curdata=( $(split2array $row) )
+# split row into array on '|' only
+IFS='|' read -r -a curdata <<< "${row}"
 
 # progress
 >&2 echo -n "# getting DUC size for: ${curdata[1]}/${curdata[2]}"
@@ -83,7 +84,7 @@ case ${CONF_duc_access} in
 esac
 
 # test if folder is currently on the share
-folder_exists ${mountpoint}/${curdata[1]}/${curdata[2]} \
+folder_exists "${mountpoint}/${curdata[1]}/${curdata[2]}" \
   || { >&2 echo " | not found on share"; continue; }
 
 # test if size is unchanged
