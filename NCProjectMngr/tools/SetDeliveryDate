@@ -2,139 +2,88 @@
 
 # script: SetDeliveryDate
 action="SetDeliveryDate"
-actionversion="1.0; 2020-10-02"
+actionversion="1.1; 2026-12-20"
 #
-# aim: manually set Delivery Date for a given FolderName + FolderName
+# aim: manually set the Delivery date of a project in the Projects table
+# the date is stored as YYYY-MM-DD text ('now' stores today, 'null' clears it)
+# the project database has no Actions table: the change is not logged in the database
+#
+# Stephane Plaisance (VIB Nucleomics Core) 2020-10-02; v1.1 2026-12-20 (#25: Projects table)
 
-usage='# Usage: '${scriptname}' -a '${action}' -p folderpath=<FolderPath> -p foldername=<FolderName> 
--p deliverydate=<date (a date YYYYMMDD, ${q}now${q} for current date, or ${q}null${q} for empty)>
--p comment=<comment> (optional)
+usage='# Usage: '${scriptname}' -a '${action}' -p projectid=<ProjectID> -p deliverydate=<YYYY-MM-DD, '${q}now${q}' for today, or '${q}null${q}' for empty>
 # script version '${actionversion}
-
-########################################################################
-# Edit local variables here if necessary
-
-# passed though ${opt_actparams[@]}
-a_comment=${comment:-""}
 
 ####################### no edits below this line #######################
 
-# sqlite3 and share variables
+# sqlite3 variables
 databasepath=${CONF_database_path}
 databasename=${CONF_database_name}
-mountpoint=${CONF_mount_point}
-mountpath=${CONF_mount_path}
 
-# timestamp for tmp file
-ts=$(date +%s)
-lts=$(epoch2string "${ts}")
-
-# creator
-creator=${action}
-creatorversion=${actionversion}
-
-# Folderpath provided via ${opt_actparams[@]} ?
-if [ -z "${folderpath}" ]
+# ProjectID provided via ${opt_actparams[@]} ?
+if [ -z "${projectid}" ]
 then
-  echo "# no Folder Path provided"
+  echo "# no ProjectID provided"
   echo "${usage}"
   exit 1
 fi
 
-# FolderName provided via ${opt_actparams[@]} ?
-if [ -z "${foldername}" ]
+# ProjectID is an integer
+if ! [[ "${projectid}" =~ ^[0-9]+$ ]]
 then
-  echo "# no Folder Name provided"
-  echo "${usage}"
+  >&2 echo "# ${q}${projectid}${q} is not a valid ProjectID (an integer)"
   exit 1
 fi
 
-# Delivery Date provided via ${opt_actparams[@]} ?
+# Delivery date provided via ${opt_actparams[@]} ?
 if [ -z "${deliverydate}" ]
 then
-  echo "# no Delivery Date provided: a date YYYY_MM_DD, 'now', or 'null'"
+  echo "# no Delivery date provided: a date YYYY-MM-DD, ${q}now${q}, or ${q}null${q}"
   echo "${usage}"
   exit 1
 fi
 
-a_date=$(date2epoch ${deliverydate})
+# the new value: a valid YYYY-MM-DD date, today, or empty
+case ${deliverydate} in
+  now)
+      newdate=$(date +%Y-%m-%d) ;;
+  null)
+      newdate="" ;;
+  *)
+      # the date must have the form YYYY-MM-DD and must exist (no 2026-02-30)
+      newdate=""
+      if [[ "${deliverydate}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]
+      then
+        epoch=$(date2epoch "${deliverydate}" 2>/dev/null)
+        [[ "${epoch}" =~ ^-?[0-9]+$ ]] && [ "$(epoch2date "${epoch}" 2>/dev/null)" == "${deliverydate}" ] \
+          && newdate=${deliverydate}
+      fi
+      [ -n "${newdate}" ] || \
+        { >&2 echo "# ${q}${deliverydate}${q} is not a valid date: use YYYY-MM-DD, ${q}now${q}, or ${q}null${q}"; exit 1; } ;;
+esac
 
-# check folderpath+foldername exists and get current DeliveryDate (if exists)
-sqlq="SELECT FolderID, FolderPath, FolderName, DeliveryDate FROM Folders WHERE FolderPath=$(sqlstr "${folderpath}") AND FolderName=$(sqlstr "${foldername}");"
+# check that the project exists and get its current Delivery date
+sqlq="SELECT COUNT(*) FROM Projects WHERE ProjectID=${projectid};"
+count=$(sqlite3 "${databasepath}/${databasename}" "${sqlq}")
+[ "${count}" == "1" ] || { >&2 echo "# no project with ProjectID ${projectid}"; exit 1; }
+
+sqlq="SELECT IFNULL(Delivery, '') FROM Projects WHERE ProjectID=${projectid};"
+curdate=$(sqlite3 "${databasepath}/${databasename}" "${sqlq}")
+
+# test if the Delivery date is unchanged
+[ "${newdate}" == "${curdate}" ] && { >&2 echo "# already set to that date, quitting"; exit 0; }
+
+# set the new Delivery date ('null' writes NULL)
+if [ -z "${newdate}" ]
+then
+  sqlval="NULL"
+else
+  sqlval=$(sqlstr "${newdate}")
+fi
+sqlq="UPDATE Projects SET Delivery=${sqlval} WHERE ProjectID=${projectid};"
 # echo "# ${sqlq}"
-row=$(sqlite3 "${databasepath}/${databasename}" "${sqlq}")
-# split row into array
-curdata=( $(split2array ${row}) )
+sqlite3 "${databasepath}/${databasename}" "${sqlq}" \
+  || { >&2 echo "# could not set the Delivery date of project ${projectid}"; exit 1; }
 
-curdate=${curdata[3]:-""}
-
-# test if DeliveryDate is unchanged
-[ "${a_date}" == "${curdate}" ] && { >&2 echo "already set to that date"; exit 0; }
-
-# reformat to human readable for action record
-current_date=$(epoch2date ${curdate})
-
-comment="changed from ${q}${current_date}${q}=${q}${curdate}${q} to ${q}${deliverydate}${q}=${q}${a_date}${q} (${a_comment})"
-
-# prepare a SQL script to set the Folder Status in the DB 
-# and add action record in a single sqlite3 session
-# write script file header
-
-cat << END_BLOCK >> tmp/cmd_${ts}.sql
-/*
-------------------------------------------------------------------
-written by '${action}'
-date: '${lts}'
-ts: '${ts}'
-------------------------------------------------------------------
-*/
-
-PRAGMA foreign_keys = false;
-
-/*
-------------------------------------------------------------------
-updating size for '${folderpath}/${foldername}
-------------------------------------------------------------------
-*/
-
-UPDATE Folders
-SET DeliveryDate=$(sqlstr "${a_date}")
-WHERE FolderPath=$(sqlstr "${curdata[1]}")
-AND FolderName=$(sqlstr "${curdata[2]}");
-
-/*
-------------------------------------------------------------------
-adding data in Actions for ${folderpath}/${foldername}
-------------------------------------------------------------------
-*/
-
-INSERT INTO Actions 
-  (
-  FolderID,
-  Creator, 
-  CreatorVersion, 
-  ActionDate, 
-  ActionName, 
-  Comment
-  )
-VALUES (
-  ${curdata[0]},
-  $(sqlstr "${creator}"),
-  $(sqlstr "${creatorversion}"),
-  $(sqlstr "${ts}"),
-  $(sqlstr "${action}"),
-  $(sqlstr "${comment}")
-  );
-
--- ----------------------------------------------------------------
-
-PRAGMA foreign_keys = false;
-
-END_BLOCK
-
-# else execute file and cleanup
-sqlread=".read '${CONF_database_path}/tmp/cmd_${ts}.sql'"
-# echo "# ${sqlread}"
-sqlite3 "${CONF_database_path}/${CONF_database_name}" "${sqlread}" && rm "tmp/cmd_${ts}.sql"
+echo "# project ${projectid}: Delivery date changed from ${q}${curdate}${q} to ${q}${newdate}${q}"
 
 exit 0
