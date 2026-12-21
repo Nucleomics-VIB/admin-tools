@@ -64,6 +64,33 @@ Action scripts are commands that perform simple actions, they are launched by th
 * SetProtection
   "Changes the protection status of a Folder record (value can be 0 for unprotected or 1 for protected)"
 
+### Actions that came from the nuc1 copy (2026-12-21, #29)
+
+These tools were made on nuc1 (`/opt/ncdatamanagement`) and are now in this repo.
+They use the tables `NextCloud_Folders` and `Project_Folders` and the column `FolderMount` of the dump,
+and the extra keys of `run_config.yaml` (`database: tables`, `mount: data|projects|nextcloud|synology`,
+`nextcloud`, `limitdefaults`, `emails`; optional `mail: from` and `mail: fromname`).
+The secrets stay out of the repo: the mysql password file and the ssh key are named in `run_config.yaml`.
+The dump of the Folders table and `SetFolderStatus` write the column `Status` (never `FolderStatus`).
+
+* AddProjectFolders, AddElementBiosciencesFolders, AddNextCloudFolders
+  "Add database records for the Project folders, the ElementBiosciences runs or the NextCloud folders"
+
+* AddIMGIFolders
+  "Not finished on nuc1: a copy of AddElementBiosciencesFolders; it has no entry in 'allowed_actions.yaml'"
+
+* UpdateFolders, UpdateAllNextCloudSizes
+  "Scan a location for new folders (NextCloud|Runs|Projects); update the sizes of the NextCloud or Project folders from DUC"
+
+* ListFolder, ListFoldersOlderThan, ListProtectedFiles
+  "Show the actions of one folder; list the folders that are old enough for PreTrash or deletion (or mail the list); list the protected folders"
+
+* CleanUp, DeleteFolder, RestoreFromPretrash, ArchiveProjects, SetFolderPath
+  "Move old folders to PreTrash or delete them from the list of ListFoldersOlderThan (dry run by default); delete one folder; restore a folder from PreTrash; move project folders into their NNNN-NNNN archive folder; change the path of a folder in the database"
+
+* CheckBaseSpace
+  "Show the size of the Projects and runs on Illumina BaseSpace (needs `bs`); can mail the result to `emails` of 'run_config.yaml'"
+
 # Utilities
 
 Besides the integrated tools, additional utilities put here help admins and IT to manage our Storage.

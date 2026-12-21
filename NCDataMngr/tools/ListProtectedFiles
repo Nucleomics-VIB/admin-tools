@@ -1,0 +1,91 @@
+#!/bin/bash
+# set -u
+
+# Author: Thomas Standaert - VIB Nucleomics Core - 2021-11-22
+# script: ParseNextCloudData
+# imported from nuc1 /opt/ncdatamanagement for #29, 2026-12-21
+# Stephane Plaisance (VIB Nucleomics Core) 2026-12-21; v1.1
+# changes: the location Projects has its table (the nuc1 copy accepted Projects and then had no table)
+action="ListProtectedFiles"
+actionversion="1.0; 2021-11-22"
+#
+# aim: Show a list of protected files from a given location
+# NOTE: that complex variable values need double-quote & quote
+
+########################################################################
+# Edit here if necessary
+
+# in this part, you can add user-editable variable definitions
+# that are not already passed from the  main script
+#
+# non-editable code should be added below the line
+#
+####################### no user edits below this line ##################
+
+#################
+# initialisation
+#################
+
+# creator
+creator=${action}
+creatorversion=${actionversion}
+
+usage="# ------------------------------------------------------------------------------
+# Usage: '${scriptname}' -a '${action}' -p location=<NextCloud|Projects|Runs>
+# ------------------------------------------------------------------------------
+# script version '${actionversion}'"
+
+#-------------------#
+# MAIN FUNCTIONS    #
+#-------------------#
+list_protected(){
+    local table="${1}"
+    local database="${CONF_database_path}/${CONF_database_name}"
+    table_output=$(sqlite3 -column -header "${database}" "
+        SELECT FolderMount || '/' || FolderPath || '/' ||  FolderName AS Folder, FolderSize, MAX(datetime(ActionDate, 'unixepoch', 'localtime')) as ActionDate
+        FROM ${table} as db_table
+        JOIN Actions ac ON db_table.FolderID = ac.FolderID
+        WHERE Protection = 1
+        AND ac.ActionName = 'SetFolderProtection'
+        GROUP BY Folder
+        ORDER BY FolderSize DESC")
+
+}
+
+function show_data()
+{
+    if [[ -z "${table_output}" ]]
+    then
+        echo 'Nothing Found. Exiting'
+        exit 1
+    else
+        echo "${table_output}"
+    fi
+}
+
+#-----------#
+# MAIN      #
+#-----------#
+table_nextcloud="${CONF_database_tables_NextCloud}"
+table_runs="${CONF_database_tables_Runs}"
+table_projects="${CONF_database_tables_Projects}"
+if [ -z "${location}" ]
+then
+    echo "${usage}"
+    exit 1
+elif [ "${location}" == 'NextCloud' ] || [ "${location}" == 'Projects' ] || [ "${location}" == 'Runs' ]
+then
+    case ${location} in
+        NextCloud) db_table="${table_nextcloud}"
+        ;;
+        Runs) db_table="${table_runs}"
+        ;;
+        Projects) db_table="${table_projects}"
+        ;;
+    esac
+    list_protected "${db_table}"
+    show_data
+else
+    echo "${usage}"
+    exit 1
+fi

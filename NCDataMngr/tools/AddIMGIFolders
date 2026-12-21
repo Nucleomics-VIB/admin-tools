@@ -1,0 +1,258 @@
+#!/bin/bash
+
+# script: AddIlluminaFolders
+# imported from nuc1 /opt/ncdatamanagement for #29, 2026-12-21
+# Stephane Plaisance (VIB Nucleomics Core) 2026-12-21; v1.1
+action="AddMGIFolders"
+actionversion="1.0; 2023-06-23"
+#
+# ADAPT THIS !!!!!
+# NOTE (#29): this tool is a copy of AddElementBiosciencesFolders that nuc1 never finished.
+# It still scans ${CONF_elementbiosciences_folderarray}, not the MGI folders, and it does not
+# write FolderMount. The nuc1 copy has no entry for it in allowed_actions.yaml, so this repo has none.
+#
+# aim: add new records in the database for all new Element BioSciences
+# Folders found in ${CONF_mount_transfer_point}/${CONF_mount_transfer_path}
+# or for one or more named Element BioSciences Folders given by
+# -p targets=<Foldername>.
+# Default target folders are taken from  ${CONF_elementbiosciences_folderarray}
+#
+# NOTE: will only scan one level and valid folders based on their name
+# NEW in this version first checks if a folder is new before adding it
+#     => saving big time on re-runs
+# NOTE: folders existing in the DB are ignored and passed even if the data changed
+# NOTE: To modify existing folders use UpdateAllFolderSize
+
+usage='# Usage: '${scriptname}' -a '${action}' -p targets=<FolderName> (optional) -p comment="some comment" (optional)
+# example: -p targets=<Folder> or -p targets=(<F1> <F2> <F3>) -p comment="after cleanup"
+# script version '${actionversion}
+
+########################################################################
+# Edit here if necessary
+
+# creator
+creator=${action}
+creatorversion=${actionversion}
+
+# default values
+protection=0
+status="added"
+deliverydate=""
+comment=""
+
+# timestamp for tmp file
+ts=$(date +%s)
+lts=$(epoch2string "${ts}")
+
+####################### no edits below this line #######################
+
+# create a sql script file tmp/cmd_${timestamp}.sql with all commands
+# then source it with :
+#   sqlite3 "${databasepath}/${databasename}" ".read tmp/cmd_${timestamp}.sql"
+
+# array of folders to scan with default to: ${CONF_elementbiosciences_folderarray}
+case "${my_vars[*]}" in
+  "")
+    read -r -a targets <<< "${CONF_elementbiosciences_folderarray}";;
+  targets)
+    good=1;;
+  *)
+    echo "# invalid argument ${v}"
+    echo "${usage}"
+    exit 1
+esac
+
+mkdir -p tmp
+
+# prepare a SQL script to import new data in the DB in a single sqlite3 session
+# write script file header
+echo '/*
+------------------------------------------------------------------
+written by '${action}'
+date: '${lts}'
+ts: '${ts}'
+------------------------------------------------------------------
+*/
+
+PRAGMA foreign_keys = false;
+
+' > tmp/cmd_${ts}.sql
+
+# sqlite3 variables
+databasepath=$CONF_database_path
+databasename=$CONF_database_name
+databasedump=$CONF_database_dump
+mountpoint=$CONF_mount_transfer_point
+mountpath=$CONF_mount_transfer_path
+
+# date-tag
+actiondate=$(date +%s); # seconds since 1970-01-01
+
+# repeat for all target folder
+
+# convert CONF_elementbiosciences_folderarray to bash array
+read -r -a allowed <<< "${CONF_elementbiosciences_folderarray}"
+
+for platform in "${targets[@]}"; do
+  # check if valid platform (present in ${CONF_elementbiosciences_folderarray} )
+  inArray "${platform}" "${allowed[@]}" || \
+    { echo "-- ${platform} is not a valid target"; exit 1; }
+
+
+  # find proper Element BioSciences run folders
+  runfolders=$(find "${mountpoint}/${mountpath}/${platform}" -mindepth 2 \
+  -maxdepth 2 -type d \
+  -not \( -name '*[Ww]ash*' -o -name '*[Pp]rime*' \))
+
+  # one folder per line, so a name with a space stays whole
+  while IFS= read -r runf; do
+    [ -n "${runf}" ] || continue
+    >&2 echo -n "processing ${runf}: "
+
+    foldername=$(basename "${runf}")
+    folderpath="${mountpath}/${platform}"
+
+    # check if the row already exists
+    count=$(Querytable2Count Folders FolderPath="${folderpath}" FolderName="${foldername}")
+    [ "${count}" -eq 0 ] \
+    	&& { >&2 echo " | adding to the DB: "; } \
+    	|| { >&2 echo "already in the DB, passing"; continue; }
+
+    # decompose folder name into variables
+    # eg: 190807_7001450_0488_AH3HVFBCX3_exp3209
+    # 20230117_AV224503_4353-4354_20230117_AVITI_A
+    array=(${foldername//_/ })
+    rdate=${array[0]}
+    deviceid=${array[1]}
+    runnum=""
+    flowcellid=${array[5]}
+    projnum=${array[2]}
+    deliverydate=""
+    folderpath="${mountpath}/${platform}/${deviceid}"
+
+    # restrict to last 6 digits as some folders have longer date strings YYYY io YY
+    rdate="${rdate: -6}"
+    epoch_rdate=$(date -d "${rdate}" +%s)
+
+    # get folder size from DUC (several possible ways based on ${CONF_duc_access} !)
+    full_folder_path="${mountpath}/${platform}/${deviceid}/${foldername}"
+    case ${CONF_duc_access} in
+      nuc1local)
+        foldersize=$(get_folder_size_local "${full_folder_path}")
+        ;;
+      nuc1ssh)
+        foldersize=$(get_folder_size_nuc1 "${full_folder_path}")
+        ;;
+      nuc4ssh)
+        foldersize=$(get_folder_size_nuc4 "${full_folder_path}")
+        ;;
+      *)
+        >&2 echo "invalid CONF_duc_access options: ${CONF_duc_access} in run_config.yaml"
+        exit 1
+    esac
+
+  # write to existing database ${sqlitedbpath}
+  cat << END_BLOCK >> tmp/cmd_${ts}.sql
+/*
+------------------------------------------------------------------
+adding data in Folders for '${folderpath}/${foldername}
+------------------------------------------------------------------
+*/
+
+INSERT OR IGNORE INTO Folders
+  (
+  Creator,
+  CreatorVersion,
+  DBAddDate,
+  FolderPath,
+  FolderName,
+  FolderSize,
+  Protection,
+  DeviceModel,
+  StartDate,
+  DeviceID,
+  RunNr,
+  FlowCellID,
+  ProjectNR,
+  Status,
+  DeliveryDate,
+  Comment
+  )
+VALUES (
+  $(sqlstr "${creator}"),
+  $(sqlstr "${creatorversion}"),
+  $(sqlstr "${actiondate}"),
+  $(sqlstr "${folderpath}"),
+  $(sqlstr "${foldername}"),
+  $(sqlstr "${foldersize}"),
+  $(sqlstr "${protection}"),
+  $(sqlstr "${platform}"),
+  $(sqlstr "${rdate}"),
+  $(sqlstr "${deviceid}"),
+  $(sqlstr "${runnum}"),
+  $(sqlstr "${flowcellid}"),
+  $(sqlstr "${projnum}"),
+  $(sqlstr "${status}"),
+  $(sqlstr "${deliverydate}"),
+  $(sqlstr "${comment}")
+  );
+
+/*
+------------------------------------------------------------------
+adding data in Actions for ${folderpath}/${foldername}
+------------------------------------------------------------------
+*/
+
+INSERT OR IGNORE INTO Actions
+  (
+  FolderID,
+  Creator,
+  CreatorVersion,
+  ActionDate,
+  ActionName,
+  Comment
+  )
+VALUES (
+  last_insert_rowid(),
+  $(sqlstr "${creator}"),
+  $(sqlstr "${creatorversion}"),
+  $(sqlstr "${epoch_rdate}"),
+  $(sqlstr "${action}"),
+  'Run created on sequencer'
+  );
+
+  INSERT OR IGNORE INTO Actions
+  (
+  FolderID,
+  Creator,
+  CreatorVersion,
+  ActionDate,
+  ActionName,
+  Comment
+  )
+SELECT
+  FolderID,
+  $(sqlstr "${creator}"),
+  $(sqlstr "${creatorversion}"),
+  $(sqlstr "${actiondate}"),
+  $(sqlstr "${action}"),
+  'Entry added in database'
+  FROM Folders
+  WHERE FolderPath = $(sqlstr "${folderpath}") AND FolderName = $(sqlstr "${foldername}");
+
+-- ----------------------------------------------------------------
+
+END_BLOCK
+
+  done <<< "${runfolders}"
+
+done
+
+# write FOOTER in file
+echo "PRAGMA foreign_keys = false;" >> tmp/cmd_${ts}.sql
+
+# execute file and cleanup
+sqlread=".read tmp/cmd_${ts}.sql"
+sqlite3 "${CONF_database_path}/${CONF_database_name}" "${sqlread}" && rm tmp/cmd_${ts}.sql
+
+exit 0

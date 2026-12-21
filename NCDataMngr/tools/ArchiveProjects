@@ -1,0 +1,94 @@
+#!/bin/bash
+# set -u
+
+# Author: Thomas Standaert - VIB Nucleomics Core - 2022-08-17
+# script: ParseNextCloudData
+# imported from nuc1 /opt/ncdatamanagement for #29, 2026-12-21
+# Stephane Plaisance (VIB Nucleomics Core) 2026-12-21; v1.1
+# changes: SetFolderStatus and SetFolderPath get the full folder path (mount + path),
+# as these two tools expect it for the Projects table; names are quoted
+action="archiveProjects"
+actionversion="1.0; 2022-08-17"
+#
+# aim: Move the project folders with an experiment number from start_expnr
+# up to (not including) end_expnr into the archive folder NNNN-NNNN of their
+# range (50 numbers per folder), and set their status and path in the database.
+
+########################################################################
+# Edit here if necessary
+
+# in this part, you can add user-editable variable definitions
+# that are not already passed from the  main script
+#
+# non-editable code should be added below the line
+#
+####################### no user edits below this line ##################
+
+#################
+# initialisation
+#################
+
+# creator
+creator=${action}
+creatorversion=${actionversion}
+
+usage="# ------------------------------------------------------------------------------
+# Usage: '${scriptname}' -a '${action}' -p start_expnr=<int start experience number> -p end_expnr=<int end experience number>
+# ------------------------------------------------------------------------------
+# script version '${actionversion}'"
+
+#-------------------#
+# HELPER FUNCTIONS  #
+#-------------------#
+
+
+
+#-------------------#
+# MAIN FUNCTIONS    #
+#-------------------#
+function archive_projects
+{
+    local project_mount="${CONF_mount_projects_point}"
+    local project_path="${CONF_mount_projects_projectspath}"
+    local project_folder="${project_mount}/${project_path}"
+    local expnr arch_start arch_end archive expr_folder archive_folder
+
+    for (( expnr = start_expnr; expnr < end_expnr; expnr++ ))
+    do
+        arch_start=$(echo "${expnr}" | awk '{x=($1*2/100)-0.5; printf "%.0f\n",x}'| awk '{x=$1*50 ; print x}')
+        arch_end=$(echo "${arch_start}" | awk '{x=$1+49 ; print x}')
+        archive="${project_folder}/${arch_start}-${arch_end}"
+        echo "${archive}"
+        if [ ! -d "${archive}" ]
+        then
+            echo "Creating the directory ${archive}!"
+            echo "mkdir ${archive}"
+            mkdir "${archive}"
+        fi
+        if compgen -G "${project_folder}/${expnr}_*" > /dev/null
+        then
+            expr_folder=$(find "${project_folder}" -maxdepth 1 -regextype sed -regex ".*/${expnr}_.*" -printf '%f\n')
+            echo "${expr_folder}"
+            archive_folder="${project_path}/${arch_start}-${arch_end}"
+            echo "Moving directory ${project_folder}/${expr_folder} to ${archive}!"
+            echo "mv ${project_folder}/${expr_folder} ${archive}"
+            mv "${project_folder}/${expr_folder}" "${archive}"
+            # Commands to change the database.
+            cd "${CONF_mount_programrunpath}" || exit 1
+            ./NCDataMngr.sh -a SetFolderStatus -p folderpath="${project_folder}" -p foldername="${expr_folder}" -p folderstatus='project_archived'
+            ./NCDataMngr.sh -a SetFolderPath -p folderpath="${project_folder}" -p foldername="${expr_folder}" -p newfolderpath="${archive}" -p comment="Changed path from ${project_path} to ${archive_folder}"
+        fi
+    done
+}
+
+
+#-----------#
+# MAIN      #
+#-----------#
+if [ -z "${start_expnr}" ] || [ -z "${end_expnr}" ]
+then
+    echo "${usage}"
+    exit 1
+else
+    archive_projects
+fi

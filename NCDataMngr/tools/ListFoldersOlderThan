@@ -1,0 +1,419 @@
+#!/bin/bash
+# set -u
+
+# Author: Thomas Standaert - VIB Nucleomics Core - 2020-11-22
+# script: ParseNextCloudData
+# imported from nuc1 /opt/ncdatamanagement for #29, 2026-12-21
+# Stephane Plaisance (VIB Nucleomics Core) 2026-12-21; v2.3
+# changes (#29):
+# - the PreTrash search finds the comment of SetFolderStatus in both forms:
+#   to "pre_trashed" (nuc1 copy) and to 'pre_trashed' (repo copy)
+# - the transfer PreTrash folder comes from run_config.yaml (mount: transfer: point and path)
+# - the mail sender comes from run_config.yaml (mail: from, mail: fromname); the old values stay as default
+# - the number parameters must be integers
+# - GNU date is needed (date --date), as on nuc1
+action="ListFoldersOlderThan"
+actionversion="2.2; 2021-11-22"
+#
+# aim: List all folders for a given location that are ready to be sent
+# to the PreTrash or to be deleted. This is based on 
+# ${CONF_limitdefaults_X_days} and ${CONF_limitdefaults_X_trash} 
+# respectively. Files protected by SetProtection are not processed.
+# Parameters:
+# - date_to_pretrash: overrides ${CONF_limitdefaults_X_days}. 
+# - Delivery: defines if the output of the command should be sent 
+#   via email or in STDOUT.
+# - List_size: Is only used for Projects. Defines how far from
+#   the last grouped exp_nbr you want to show.
+# - Verbose: Prints the used command with all the parameters and their
+#   values.
+# - Output: Defines if you want to see only the folders to be sent to
+#          PreTrash (Folders), those present in PreTrash (PreTrash),
+#          or both.
+
+########################################################################
+# Edit here if necessary
+
+# in this part, you can add user-editable variable definitions 
+# that are not already passed from the  main script
+# 
+# non-editable code should be added below the line
+#
+####################### no user edits below this line ##################
+
+#################
+# initialisation
+#################
+
+# creator
+creator=${action}
+creatorversion=${actionversion}
+
+usage="# ------------------------------------------------------------------------------
+# Usage: '${scriptname}' -a '${action}' -p location=<NextCloud|Projects|Runs> 
+-p date_to_pretrash=<int date_to_pretrash> (default e.g. NextCloud ${CONF_limitdefaults_nextcloud_days})
+-p date_to_deletion=<int date_to_deletion> (default e.g. NextCloud ${CONF_limitdefaults_nextcloud_trash})
+-p delivery=<mail|output> (default output) 
+-p list_size=<int list size> (default all) 
+-p verbose=<TRUE|FALSE> (default FALSE)
+-p output_type=<RunData|PreTrash|Both> (default Both)
+# ------------------------------------------------------------------------------
+# script version '${actionversion}'"
+
+#-------------------#
+# HELPER FUNCTIONS  #
+#-------------------#
+
+function calc_sum_size
+{
+    # print_output  | grep -v '/PreTrash/' | cut -f 3 -d ',' | sed 's/ GB//' | awk '{s+=$1} END {print s " GB"}' >> $tmp_mail_attachment
+    case $gl_sum_range in
+        Folders) sum_list=$(print_output | grep -v '/PreTrash/')
+        ;;
+        PreTrash) sum_list=$(print_output | grep '/PreTrash/')
+        ;;
+        Both) sum_list=$(print_output)
+        ;;
+    esac
+    printf "${sum_list}" | cut -f 3 -d ',' | sed 's/ GB//' | awk '{s+=$1} END {print "# The total size is " s " GB\n#"}'
+}
+
+
+#-------------------#
+# MAIN FUNCTIONS    #
+#-------------------#
+function get_nc_sql_data()
+{
+    local database="$CONF_database_path/$CONF_database_name"
+    local datelimit=$(date --date "$date_to_pretrash days ago" +'%s') 
+    local sqlquery=$(sqlite3 $database << EOF
+        SELECT nc.FolderMount, nc.FolderPath, nc.FolderName, ActionDate, FolderSize
+        FROM
+            (SELECT ac.FolderID, MAX(ac.ActionDate) AS ActionDate
+                FROM Actions AS ac
+                WHERE ac.ActionDate < '${datelimit}'
+                GROUP BY ac.FolderID) AS latest_dates
+        JOIN NextCloud_Folders AS nc ON nc.FolderID = latest_dates.FolderID
+        WHERE nc.Protection = 0
+	AND Status != 'deleted'
+	AND Status != 'pre_trashed'
+        ORDER BY FolderSize DESC;
+EOF
+    )
+    # echo $sqlquery | tr ' ' '\n' 
+    gl_old_files=$(echo $sqlquery | tr ' ' '\n')
+}
+
+function get_pj_sql_data()
+{
+    local database="$CONF_database_path/$CONF_database_name"
+    local project_folder="$CONF_mount_projects_projectspath"
+    local datelimit=$(date --date "$date_to_pretrash days ago" +'%s')
+    # The sub select for the action date might need to be changed, depending on the requests
+    local sqlquery=$(sqlite3 $database << EOF
+    SELECT FolderMount, FolderPath, FolderName, ActionDate, FolderSize
+    FROM
+        (SELECT ac.FolderID, MAX(ac.ActionDate) AS ActionDate
+            FROM Actions AS ac
+            WHERE ac.ActionDate < '${datelimit}'
+            GROUP BY ac.FolderID) AS latest_dates
+    JOIN Project_Folders AS pf ON pf.FolderID = latest_dates.FolderID
+    WHERE Protection = 0
+    AND FolderPath = '${project_folder}'
+	AND CAST(ProjectNumber AS INT) - '${list_size}' <= (SELECT MAX(CAST(ProjectNumber AS INT))
+        FROM Project_Folders
+        WHERE FolderPath != '${project_folder}')
+    ORDER BY FolderSize DESC;
+EOF
+    )
+    gl_old_files=$(echo $sqlquery | tr ' ' '\n')
+}
+
+function get_run_sql_data()
+{
+    local database="$CONF_database_path/$CONF_database_name"
+    local datelimit=$(date --date "$date_to_pretrash days ago" +'%s')
+    local sql_query=$(sqlite3 $database << EOF
+    SELECT FolderMount, FolderPath, FolderName, ActionDate, FolderSize
+    FROM Folders
+    JOIN Actions ON Folders.FolderID = Actions.FolderID
+    WHERE Protection = 0
+    -- AND ActionName = 'AddIlluminaFolders'
+    AND ActionDate < '${datelimit}'
+    AND Actions.Comment = 'Run created on sequencer'
+    AND Status != 'deleted'
+    AND Status != 'pre_trashed'
+    ORDER BY FolderSize DESC;
+EOF
+    )
+    gl_old_files=$(echo $sql_query | tr ' ' '\n')
+}
+
+function get_sql_trash()
+{
+    local db_table=$1
+    local database="$CONF_database_path/$CONF_database_name"
+    # local datelimit=$(date +%s)
+    local datelimit=$(date --date "$date_to_deletion days ago" +'%s')
+    local sql_query=$(sqlite3 $database << EOF
+    SELECT db_tb.FolderMount, db_tb.FolderPath, db_tb.FolderName, ActionDate, FolderSize
+        FROM
+            (SELECT ac.FolderID, MAX(ac.ActionDate) AS ActionDate
+                FROM Actions AS ac
+                WHERE ac.ActionDate < '${datelimit}'
+				AND (ac.Comment LIKE '%to "pre_trashed"%' OR ac.Comment LIKE '%to ''pre_trashed''%')
+                GROUP BY ac.FolderID) AS latest_dates
+        JOIN ${db_table} AS db_tb ON db_tb.FolderID = latest_dates.FolderID
+        WHERE db_tb.Status = 'pre_trashed'
+        AND db_tb.Protection = 0
+        ORDER BY FolderSize DESC;
+EOF
+    )
+    gl_old_files=$(echo $gl_old_files $sql_query | tr ' ' '\n')
+}
+
+function print_output()
+{
+    if [[ -z $gl_old_files ]]
+    then
+        echo 'No folders present'
+    else
+        echo '# Full Folder Path,Date,Size (in GBytes),Days Ago'
+        while IFS='|' read fmount fpath fname fdate fsize
+        do
+            local day_of_today=$(date +'%s')
+            local normal_date=$(date -d @$fdate)
+            local date_to_pretrash=$((($day_of_today-$fdate)/(24*3600)))
+            [[ $fsize != "NULL" ]] && { ts_convert_bytes_to_gb $fsize; print_size="$gl_gb GB"; } || print_size="NULL"
+            echo "$fmount/$fpath/$fname, $normal_date, $print_size, $date_to_pretrash days ago"
+        done <<<"${gl_old_files}"
+    fi
+}
+
+function get_total_size_sorted(){
+    local database="$CONF_database_path/$CONF_database_name"
+    local db_table=$1
+    declare -Ag gl_results 
+    declare -Ag gl_not_protected_results
+    case "${location}" in
+        "NextCloud")
+            mount_points=(
+                "${CONF_mount_data_nextcloudpretrash}"
+                "${CONF_mount_nextcloud_nextcloudpretrash}"
+                "${CONF_mount_synology_nextcloudpretrash}"
+            )
+            type_of_folders=(
+                "001_Runs"
+                "002_RawFastq"
+                "003_PpProjects"
+            )
+            ;;
+        "Runs")
+            local nuc_transfer_pt="${CONF_mount_transfer_point}/${CONF_mount_transfer_path}/PreTrash"
+            local syno_transfer_pt="${CONF_mount_transfer_pretrash}"
+            mount_points=(
+                "${syno_transfer_pt}"
+                "${nuc_transfer_pt}"
+            )
+
+            # Search the 2 locations and put them all in a folder.
+            # They will contain duplicates
+            type_of_folders_duplicate=( $(split2array $(\
+                find "${syno_transfer_pt}" \
+                    -maxdepth 1 -mindepth 1 -type d -exec basename {} \; \
+                    | paste -sd '|')\
+                )\
+                $(split2array $(\
+                find "${nuc_transfer_pt}" \
+                    -maxdepth 1 -mindepth 1 -type d -exec basename {} \; \
+                    | paste -sd '|')\
+                ))
+            # We need to make each value unique. We do this by making an
+            # associative array, and put the values as keys, this make 
+            # them by default unique.
+            # Store the values of type_of_folders_duplicate in keys_list as keys.
+            declare -A keys_list
+            for keys in "${type_of_folders_duplicate[@]}"
+            do
+                keys_list["$keys"]=1
+            done
+            # Extract the keys.
+            type_of_folders=("${!keys_list[@]}")
+            ;;
+    esac
+
+    for mount_point in "${mount_points[@]}"
+    do
+        for type_of_folder in "${type_of_folders[@]}"
+        do
+            # Get all files, with protected folders. Show it 
+            # as a list based on the top folder.
+            # E.g. /mnt/nuc-data/0001_Nextvib/PreTrash/003_PpProjects 
+            sql_cmd=$(sqlite3 $database << EOF
+                SELECT CAST(SUM(FolderSize) AS INT) AS TotalSize, (FolderMount || '/' || FolderPath) AS FullPath
+                FROM ${db_table}
+                WHERE FullPath LIKE '${mount_point}/${type_of_folder}'
+                AND Status != 'deleted'
+                AND Protection = '1'
+EOF
+            )
+            sql_row=( $(split2array ${sql_cmd}) )
+            [[ -z "${sql_row[0]}" ]] && sql_row=(0 "${mount_point}/${type_of_folder}")
+            gl_results["${sql_row[1]}"]="${sql_row[0]}"
+
+            # Same as before, but here without including the 
+            # protected folders.
+            sql_cmd=$(sqlite3 $database << EOF
+                SELECT CAST(SUM(FolderSize) AS INT) AS TotalSize, (FolderMount || '/' || FolderPath) AS FullPath
+                FROM ${db_table}
+                WHERE FullPath LIKE '${mount_point}/${type_of_folder}'
+                AND Status != 'deleted'
+                AND Protection = '0'
+EOF
+            )
+            sql_row=( $(split2array ${sql_cmd}) )
+            [[ -z "${sql_row[0]}" ]] && sql_row=(0 "${mount_point}/${type_of_folder}")
+            gl_not_protected_results["${sql_row[1]}"]="${sql_row[0]}"
+        done
+    done
+
+    # Make the final table for the email
+    declare -ag gl_mail_table
+    gl_total_size=0
+    for key in "${!gl_not_protected_results[@]}"; do
+        ts_convert_bytes_to_gb ${gl_not_protected_results[$key]}
+        size_not_protected="$gl_gb"
+        ts_convert_bytes_to_gb ${gl_results[$key]}
+        size_protected="$gl_gb"
+        line_total_size=$(( ${size_protected} + ${size_not_protected} ))
+        gl_protected_size=$(( ${gl_protected_size} + ${size_protected} ))
+        gl_nprotected_size=$(( ${gl_nprotected_size} + + ${size_not_protected} ))
+        gl_total_size=$(( $gl_total_size + $line_total_size ))
+        gl_mail_table+=("$key $size_not_protected $size_protected $line_total_size")
+    done    
+}
+
+function send_email()
+{
+    local tmp_mail_attachment='tmp/mail_attachment.txt'
+    local mail_recipients=$CONF_emails
+    printf '%s<br>' 'Hello team' '' 'Here is the DMP email'> $tmp_mail_attachment
+    be_verbose | tr '\n' '|' | sed "s/|/<br>/g" >> $tmp_mail_attachment
+    printf '%s<br>' 'So much space can be saved on Folders:' >> "${tmp_mail_attachment}"
+    print_output  | grep -v '/PreTrash/' | cut -f 3 -d ',' | sed 's/ GB//' | awk '{s+=$1} END {print s " GB<br>"}' >> $tmp_mail_attachment
+    printf '%s<br>' 'So much space can be saved on PreTrash:' >> "${tmp_mail_attachment}"
+    print_output  | grep '/PreTrash/' | cut -f 3 -d ',' | sed 's/ GB//' | awk '{s+=$1} END {print s " GB<br>"}' >> $tmp_mail_attachment
+    printf '<br>' >> "${tmp_mail_attachment}"
+    printf "<table><thead><tr><th>Name</th><th>Size non-protected</th>\
+    <th>Size protected</th><th>Total</th></tr></thead><tbody>" \
+    >> "${tmp_mail_attachment}"
+
+    for line in "${gl_mail_table[@]}"
+    do
+        IFS=' ' read -r name npsize psize tsize <<< "${line}"
+        printf "<tr><td> %s </td><td> %sGB </td><td> %sGB </td><td> %sGB </td></tr>\n" $name $npsize $psize $tsize
+    done | sort -rn -k8 >> "${tmp_mail_attachment}"
+    printf "<tr><td></td><td><strong>${gl_nprotected_size}GB</strong></td><td><strong>${gl_protected_size}GB</strong></td><td><strong>${gl_total_size}GB</strong></td></tr>"  >> "${tmp_mail_attachment}"
+    printf '</tbody></table>' >> "${tmp_mail_attachment}"
+    # the sender: run_config.yaml (mail: from, mail: fromname); the defaults are the values of the nuc1 copy
+    local mail_from="${CONF_mail_from:-ncdatamanager@kuleuven.be}"
+    local mail_fromname="${CONF_mail_fromname:-GBW-S-NUC01 NCDatamanager}"
+    mail \
+    -r "${mail_from}" \
+    -a "From: ${mail_fromname} <${mail_from}>" \
+    -a "Content-Type: text/html; charset=UTF-8" \
+    -s "${action} - ${location}" \
+    -- $mail_recipients < "${tmp_mail_attachment}"
+    rm $tmp_mail_attachment
+}
+
+function be_verbose()
+{
+    if [[ $location == 'Projects' ]]
+    then
+        printf "# Command used is:
+# %s -a %s -p location=%s -p date_to_pretrash=%s -p delivery=%s -p list_size=%s -p verbose=%s
+# \n" $scriptname $action $location $date_to_pretrash $delivery $list_size $verbose
+    else
+        printf "# Command used is: \n\
+        # %s -a %s -p location=%s -p date_to_pretrash=%s -p delivery=%s -p verbose=%s \n\
+        # \n" $scriptname $action $location $date_to_pretrash $delivery $verbose
+    fi
+}
+
+#-----------#
+# MAIN      #
+#-----------#
+if [ -z $location ]
+then
+    echo "${usage}"
+    exit 1
+elif [ $location == 'NextCloud' ] || [ $location == 'Projects' ] || [ $location == 'Runs' ]
+then
+    # Define the defaults for variables if they're not set
+    [[ -z $delivery ]] && delivery='output'
+    [[ -z $verbose ]] && verbose='FALSE'
+    [[ -z $output_type ]] && output_type='Both'
+    # -p output_type=<Folders|PreTrash|Both> (default Both)
+    # the number parameters go into SQL and into 'date --date': integers only
+    for numpar in date_to_pretrash date_to_deletion list_size
+    do
+        if [ -n "${!numpar}" ] && ! [[ ${!numpar} =~ ^[0-9]+$ ]]
+        then
+            echo "# ${numpar} must be an integer"
+            exit 1
+        fi
+    done
+    case $location in
+        NextCloud) [[ -z $date_to_pretrash ]] && date_to_pretrash=$CONF_limitdefaults_nextcloud_days;
+                    [[ -z $date_to_deletion ]] && date_to_deletion=$CONF_limitdefaults_nextcloud_trash;
+                    [ $verbose == 'TRUE' ] && be_verbose
+                    case $output_type in
+                        RunData) get_nc_sql_data
+                                    gl_sum_range="Folders"
+                        ;;
+                        PreTrash) get_sql_trash 'NextCloud_Folders'
+                                    gl_sum_range="PreTrash"
+                        ;;
+                        Both) get_nc_sql_data
+                                get_sql_trash 'NextCloud_Folders'
+                                gl_sum_range="Both"
+                        ;;
+                    esac
+                    get_total_size_sorted 'NextCloud_Folders'
+        ;;
+        Projects) [[ -z $date_to_pretrash ]] && date_to_pretrash=0;
+                    [[ -z $list_size ]] && list_size=$CONF_limitdefaults_projects_listsize;
+                    [ $verbose == 'TRUE' ] && be_verbose
+                    get_pj_sql_data
+        ;;
+        Runs) [[ -z $date_to_pretrash ]] && date_to_pretrash=$CONF_limitdefaults_runs_days;
+                [[ -z $date_to_deletion ]] && date_to_deletion=$CONF_limitdefaults_runs_trash;
+                [ $verbose == 'TRUE' ] && be_verbose
+                case $output_type in
+                        RunData) get_run_sql_data
+                                    gl_sum_range="Folders"
+                        ;;
+                        PreTrash) get_sql_trash 'Folders'
+                                    gl_sum_range="PreTrash"
+                        ;;
+                        Both) get_run_sql_data
+                                get_sql_trash 'Folders'
+                                gl_sum_range="Both"
+                        ;;
+                esac
+                get_total_size_sorted 'Folders'
+
+        ;;
+    esac
+    calc_sum_size
+    case $delivery in
+    mail) send_email
+    ;;
+    output) print_output
+    ;;
+    esac
+else
+    echo "${usage}"
+    exit 1
+fi

@@ -1,0 +1,128 @@
+#!/bin/bash
+# set -u
+
+# Author: Thomas Standaert - VIB Nucleomics Core - 2022-08-23
+# script: ParseNextCloudData
+# imported from nuc1 /opt/ncdatamanagement for #29, 2026-12-21
+# Stephane Plaisance (VIB Nucleomics Core) 2026-12-21; v1.1
+# changes: the mail goes to ${CONF_emails} of run_config.yaml
+# (the nuc1 copy had the address of one person in this file)
+action="CheckBaseSpace"
+actionversion="1.0; 2022-08-23"
+#
+# aim: Show the size of the Projects and Runs on BaseSpace, as well
+# the total size of those 2. Those are then sent monthly via mail,
+# and tracket via the DUC charts.
+# Attention, this use bs, from Illumina. Please install and configure
+# it before use. You can find more informate at following link:
+# https://developer.basespace.illumina.com/docs/content/documentation/cli/cli-overview
+
+########################################################################
+# Edit here if necessary
+
+# in this part, you can add user-editable variable definitions
+# that are not already passed from the  main script
+#
+# non-editable code should be added below the line
+#
+####################### no user edits below this line ##################
+
+#################
+# initialisation
+#################
+
+# creator
+creator=${action}
+creatorversion=${actionversion}
+
+usage="# ------------------------------------------------------------------------------
+# Usage: '${scriptname}' -a '${action}' -p delivery=<output|mail> (default output)
+# ------------------------------------------------------------------------------
+# script version '${actionversion}'"
+
+#-------------------#
+# HELPER FUNCTIONS  #
+#-------------------#
+# Fetch the total size of a location like Projetcs, in bytes
+function fetch_size
+{
+    local location=$1
+    gl_size=$(bs list "${location}" -F TotalSize -f csv | awk '{s+=$1} END {print s}')
+}
+
+function convert_bytes_to_GB
+{
+    local bytes=$1
+    echo $((${bytes}/1024/1024/1024))
+}
+
+
+#-------------------#
+# MAIN FUNCTIONS    #
+#-------------------#
+function fetch_data
+{
+    for location in "${!gl_locations[@]}"
+    do
+        fetch_size "${location}"
+        gl_locations["${location}"]=${gl_size}
+    done
+}
+
+function calculate_data
+{
+    gl_total_size=0
+    for size in "${gl_locations[@]}"
+    do
+        gl_total_size=$((${gl_total_size} + ${size}))
+    done
+}
+
+function make_output
+{
+    gl_total_size=$(convert_bytes_to_GB ${gl_total_size})
+    local date=$(date +%d/%m/%y\ %R)
+    for location in "${!gl_locations[@]}"
+    do
+        fetch_size "${location}"
+        gl_locations["${location}"]=$(convert_bytes_to_GB gl_locations["${location}"])
+    done
+    # echo "The total size is around $gl_total_size GB (due to round conversions)"
+    printf "Illumina BaseSpace (EU) USAGE STORAGE on %s.
+The total size is around %s GB (due to round conversions)\n" "${date}" $gl_total_size
+    for location in "${!gl_locations[@]}"
+    do
+        printf "%s GB - %s\n" ${gl_locations["${location}"]} $location
+    done
+    printf 'See also https://euc1.sh.basespace.illumina.com/settings/storage \n'
+}
+
+function send_email
+{
+    local mail_recipients=$CONF_emails
+    local body=$(make_output)
+    local subject='Illumina BaseSpace (EU) USAGE STORAGE'
+    printf "%s" "${body}" | mail -s "${subject}" "${mail_recipients}"
+}
+
+
+#-----------#
+# MAIN      #
+#-----------#
+# Check if bs is installed
+if hash bs 2>/dev/null
+then
+    [[ -z $delivery ]] && delivery='output'
+    declare -A gl_locations=( ["projects"]=0 ["runs"]=0 ["trash"]=0)
+    fetch_data
+    calculate_data
+    if [ $delivery = 'output' ]
+    then
+        make_output
+    else
+        send_email
+    fi
+else
+    echo 'bs is not installed or not found'
+    exit 1
+fi

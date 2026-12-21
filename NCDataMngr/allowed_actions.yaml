@@ -31,13 +31,35 @@ SetDeliveryDate:
   usage: Sets the Delivery Date for a Folder (the folder was provided to the customer)
 SetProjectNumber:
   usage:  Sets the ProjectNumber(s) associated with a Folder (if more than one, use '-' eg. 'exp1234-exp1245')
-MoveArchive:
-  usage: (tbd) Moves an archived Folder from its current location to a new location on the Share provided as -p newloc=<full_share_path> (eg. to the NextCloud instance)
 Folder2archive:
   usage: Creates a tgz archive of a complete Folder into '${CONF_mount_transfer_archivepath}' defined in 'run_config.yaml' to prepare it for delivery
 SAV2archive:
   usage: Extracts the SAV data from an Illumina Run-folder and archives it in '${CONF_mount_transfer_savpath}' defined in 'run_config.yaml'
-MoveFolder:
-  usage: (tbd) Moves a Folder to a different place. eg. Folder arrived at End Of Life moves into '${CONF_mount_transfer_pretrash}' where it will be deleted by a super-user
-ParseNextCloudData:
+AddNextCloudFolders:
   usage: Parses the Nextcloud files and insert them into the NextCloudDadaMngrDB together with Duc info
+AddProjectFolders:
+  usage: Browses '${CONF_mount_projects_point}/${CONF_mount_projects_projectspath}' and adds database records for the Project folders
+AddElementBiosciencesFolders:
+  usage: Browses '${CONF_mount_transfer_point}/${CONF_mount_transfer_path}' and adds database records for new ElementBiosciences folders
+SetFolderPath:
+  usage: Change the path of a Folder (full path with the mount point, as in 'run_config.yaml')
+UpdateFolders:
+  usage: Scan the given point (NextCloud|Runs|Projects) for new folders
+UpdateAllNextCloudSizes:
+  usage: Update size of the Nextcloud folders
+ListFoldersOlderThan:
+  usage: List all folders older than a specified date configured in run_config
+CleanUp:
+  usage: Clean up a location with a given file (the list that ListFoldersOlderThan makes); dry run by default
+ListFolder:
+  usage: Shows all the actions of a specific folder
+DeleteFolder:
+  usage: Delete a specified folder (dry run by default)
+ListProtectedFiles:
+  usage: List the protected folders for a given location
+RestoreFromPretrash:
+  usage: Restore a folder sent to the PreTrash
+CheckBaseSpace:
+  usage: Fetch and show the size of Projects and runs of BaseSpace
+ArchiveProjects:
+  usage: Archive the Project folders of an experiment number range into the NNNN-NNNN folder of their range

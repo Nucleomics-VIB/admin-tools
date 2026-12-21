@@ -1,13 +1,17 @@
 #!/bin/bash
 
 # script: SetFolderStatus
+# Stephane Plaisance (VIB Nucleomics Core) 2026-12-21; v0.3
+# the NextCloud and Projects tables come from the nuc1 copy (#29); the repo fixes are kept
 action="SetFolderStatus"
-actionversion="0.2; 2026-12-20"
+actionversion="0.3; 2026-12-21"
 #
 # aim: manually set Folder Status for a given FolderName + FolderName
 
 usage='# Usage: '${scriptname}' -a '${action}' -p folderpath=<FolderPath> -p foldername=<FolderName> -p folderstatus=<new status>
 optionally add -p comment=<comment>
+# folderpath: the FolderPath of the Folders table (runs), or the full path <mount point>/<path>
+# of a folder of the Runs, NextCloud or Projects mounts of run_config.yaml
 # script version '${actionversion}
 
 ########################################################################
@@ -62,10 +66,39 @@ read -r -a allowed_status <<< "${CONF_folder_status}"
 inArray "${folderstatus}" "${allowed_status[@]}" || \
   { >&2 echo "# ${q}${folderstatus}${q} is not a valid status of ${q}$(join_by "," "${allowed_status[@]}")${q}, see allowed_status.yaml"; exit 1; }
 
+# which table? (from the nuc1 copy, #29)
+# a folderpath of the form <mount point>/<path>[/...] (full path, as run_config.yaml writes them)
+# selects the table of that mount: Runs (Folders), NextCloud (three shares) or Projects;
+# the row has FolderMount=<mount point> and FolderPath=<rest of the path>
+# any other folderpath is the FolderPath of a row of Folders (the form of the Runs tools)
+declare -A mountpoints=(
+  ["Runs"]="${CONF_database_tables_Runs},${CONF_mount_transfer_point},${CONF_mount_transfer_path}"
+  ["Nc_Nextvib"]="${CONF_database_tables_NextCloud},${CONF_mount_data_point},${CONF_mount_data_nextcloudpath}"
+  ["Nc_NextCloud"]="${CONF_database_tables_NextCloud},${CONF_mount_nextcloud_point},${CONF_mount_nextcloud_nextcloudpath}"
+  ["Nc_Synology"]="${CONF_database_tables_NextCloud},${CONF_mount_synology_point},${CONF_mount_synology_nextcloudpath}"
+  ["Projects"]="${CONF_database_tables_Projects},${CONF_mount_projects_point},${CONF_mount_projects_projectspath}"
+)
+db_table=Folders
+where="FolderPath=$(sqlstr "${folderpath}")"
+for mount in "${!mountpoints[@]}"
+do
+    entry_table=$(echo "${mountpoints[${mount}]}" | cut -f1 -d ',')
+    array_mountpoint=$(echo "${mountpoints[${mount}]}" | cut -f2 -d ',')
+    array_path=$(echo "${mountpoints[${mount}]}" | cut -f3 -d ',')
+    [ -n "${entry_table}" ] && [ -n "${array_mountpoint}" ] || continue
+    if [[ "${folderpath}" == "${array_mountpoint}/${array_path}" || "${folderpath}" == "${array_mountpoint}/${array_path}/"* ]]
+    then
+        db_table=${entry_table}
+        where="FolderMount=$(sqlstr "${array_mountpoint}") AND FolderPath=$(sqlstr "${folderpath#"${array_mountpoint}/"}")"
+        break
+    fi
+done
+
 # check folderpath+foldername exists and get current status
-sqlq="SELECT FolderID, FolderPath, FolderName, Status FROM Folders WHERE FolderPath=$(sqlstr "${folderpath}") AND FolderName=$(sqlstr "${foldername}");"
+sqlq="SELECT FolderID, FolderPath, FolderName, Status FROM ${db_table} WHERE ${where} AND FolderName=$(sqlstr "${foldername}");"
 # echo "# ${sqlq}"
 row=$(sqlite3 "${databasepath}/${databasename}" "${sqlq}")
+[ -n "${row}" ] || { >&2 echo "# Entry was not found in the database (${db_table}), quitting"; exit 1; }
 # split row into array
 curdata=( $(split2array ${row}) )
 
@@ -93,10 +126,9 @@ updating size for '${folderpath}/${foldername}
 ------------------------------------------------------------------
 */
 
-UPDATE Folders
+UPDATE ${db_table}
 SET Status=$(sqlstr "${folderstatus}")
-WHERE FolderPath=$(sqlstr "${curdata[1]}")
-AND FolderName=$(sqlstr "${curdata[2]}");
+WHERE FolderID=$(sqlstr "${curdata[0]}");
 
 /*
 ------------------------------------------------------------------

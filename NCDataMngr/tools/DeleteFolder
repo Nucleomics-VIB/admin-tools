@@ -1,0 +1,83 @@
+#!/bin/bash
+# set -u
+
+# Author: Thomas Standaert - VIB Nucleomics Core - 2020-11-22
+# script: ParseNextCloudData
+# imported from nuc1 /opt/ncdatamanagement for #29, 2026-12-21
+# Stephane Plaisance (VIB Nucleomics Core) 2026-12-21; v1.1
+# changes: the program folder is ${CONF_mount_programrunpath} (the nuc1 copy had /opt/ncdatamanagement
+# in this file); names are quoted; the tool refuses an empty, relative or root path
+action="DeleteFolder"
+actionversion="1.2; 2023-07-25"
+#
+# aim: Delete a single specified folder, and logs it as an action in
+# the database. Dirname should be the full path name,
+# including ${CONF_mount_X_point}.
+
+########################################################################
+# Edit here if necessary
+
+# in this part, you can add user-editable variable definitions
+# that are not already passed from the  main script
+#
+# non-editable code should be added below the line
+#
+####################### no user edits below this line ##################
+
+#################
+# initialisation
+#################
+
+# creator
+creator=${action}
+creatorversion=${actionversion}
+
+usage="# ------------------------------------------------------------------------------
+# Usage: '${scriptname}' -a '${action}' -p location=<NextCloud|Projects|Runs> -p dirname=<full path name> -p dry=<TRUE|FALSE> (Default TRUE)
+# ------------------------------------------------------------------------------
+# script version '${actionversion}'"
+
+
+#-------------------#
+# MAIN FUNCTIONS    #
+#-------------------#
+function delete_folder()
+{
+    local dirname=$1
+    # a full path of a folder: never the root, never a relative path
+    if [[ "${dirname}" != /* ]] || [[ "${dirname}" == "/" ]]
+    then
+        echo "The dirname must be a full path name, and not /"
+        exit 1
+    fi
+    if [[ ${dry} == 'TRUE' ]]
+    then
+        echo "The following file will be deleted from disk:"
+        echo "${dirname}"
+    elif [[ ${dry} == 'FALSE' ]]
+    then
+        echo "Removing {${dirname}} and setting status deleted"
+        rm -r "${dirname}"
+        cd "${CONF_mount_programrunpath}" || exit 1
+        ./NCDataMngr.sh -a SetFolderStatus -p folderpath="$(dirname "${dirname}")" -p foldername="$(basename "${dirname}")" -p folderstatus='deleted'
+    else
+        echo "Please give in a valid dry options"
+        exit 1
+    fi
+}
+
+#-----------#
+# MAIN      #
+#-----------#
+if [ -z "${location}" ] || [ -z "${dirname}" ]
+then
+    echo "${usage}"
+    exit 1
+elif [ "${location}" == 'NextCloud' ] || [ "${location}" == 'Projects' ] || [ "${location}" == 'Runs' ]
+then
+    [ -z "${dry}" ] && dry='TRUE'
+    delete_folder "${dirname}"
+else
+    echo "${usage}"
+    exit 1
+fi

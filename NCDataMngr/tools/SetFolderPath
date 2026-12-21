@@ -1,0 +1,168 @@
+#!/bin/bash
+
+# script: SetFolderStatus
+# imported from nuc1 /opt/ncdatamanagement for #29, 2026-12-21
+# Stephane Plaisance (VIB Nucleomics Core) 2026-12-21; v1.2
+# changes (#29):
+# - SQL values go through sqlstr (#21)
+# - the Projects table is a known mount (the nuc1 copy had it commented out, so ArchiveProjects
+#   could not set the path of a project)
+# - a folderpath with no known mount stops the tool (the nuc1 copy used the last mount of its list)
+# - the new mount is the longest known mount point in the new folder path
+action="SetFolderPath"
+actionversion="1.1; 2022-03-21"
+#
+# aim: manually set FolderPath  for a given FolderPath + FolderName
+
+usage='# Usage: '${scriptname}' -a '${action}' -p folderpath=<FolderPath> -p foldername=<FolderName> -p newfolderpath=<new FolderPath>
+optionally add -p comment=<comment>
+# folderpath should contain the full path /mnt/nuc-data/0001_Nextvib/003_PpProjects
+# newfolderpath should contain the full path, without the foldername,
+# for example /mnt/nuc-data/0001_Nextvib/003_PpProjects
+# the mounts are the ones of run_config.yaml: Runs, NextCloud (three shares) and Projects
+# script version '${actionversion}
+
+########################################################################
+# Edit local variables here if necessary
+
+# passed though ${opt_actparams[@]}
+a_comment=${comment:-""}
+
+####################### no edits below this line #######################
+
+# timestamp for tmp file
+ts=$(date +%s)
+lts=$(epoch2string "${ts}")
+
+# creator
+creator=${action}
+creatorversion=${actionversion}
+
+# Set DB Table based on Mountpoint: table,mount point,path below the mount point
+declare -A mountpoints=(
+  ["Runs"]="${CONF_database_tables_Runs},${CONF_mount_transfer_point},${CONF_mount_transfer_path}"
+  ["Nc_Nextvib"]="${CONF_database_tables_NextCloud},${CONF_mount_data_point},${CONF_mount_data_nextcloudpath}"
+  ["Nc_NextCloud"]="${CONF_database_tables_NextCloud},${CONF_mount_nextcloud_point},${CONF_mount_nextcloud_nextcloudpath}"
+  ["Nc_Synology"]="${CONF_database_tables_NextCloud},${CONF_mount_synology_point},${CONF_mount_synology_nextcloudpath}"
+  ["Projects"]="${CONF_database_tables_Projects},${CONF_mount_projects_point},${CONF_mount_projects_projectspath}"
+)
+
+# sqlite3 and share variables
+databasepath=${CONF_database_path}
+databasename=${CONF_database_name}
+
+# Folderpath provided via ${opt_actparams[@]} ?
+if [ -z "${folderpath}" ]
+then
+  echo "# no Folder Path provided"
+  echo "${usage}"
+  exit 1
+fi
+
+# FolderName provided via ${opt_actparams[@]} ?
+if [ -z "${foldername}" ]
+then
+  echo "# no Folder Name provided"
+  echo "${usage}"
+  exit 1
+fi
+
+# Check on which mountpoint we are: the folder path starts with <mount point>/<path>
+db_table=""
+mountpoint=""
+for mount in "${!mountpoints[@]}"
+do
+    array_mountpoint=$(echo "${mountpoints[${mount}]}" | cut -f2 -d ',')
+    array_path=$(echo "${mountpoints[${mount}]}" | cut -f3 -d ',')
+    [ -n "${array_mountpoint}" ] || continue
+    if [[ "${folderpath}" == "${array_mountpoint}/${array_path}" || "${folderpath}" == "${array_mountpoint}/${array_path}/"* ]]
+    then
+        db_table=$(echo "${mountpoints[${mount}]}" | cut -f1 -d ',')
+        mountpoint=${array_mountpoint}
+        break
+    fi
+done
+if [ -z "${db_table}" ]
+then
+  >&2 echo "# ${folderpath} is not below a known mount point of run_config.yaml, exiting!"
+  exit 1
+fi
+trimmed_folderpath=${folderpath#"${mountpoint}/"}
+
+# Check if new directory provided via ${opt_actparams[@]} exists
+[[ ! -d "${newfolderpath}" ]] && { echo "New directory doesn't exist, exiting."; exit 1; }
+
+# Check if path is the same in DB. Put it in an array
+sqlq="SELECT FolderMount || '/' || FolderPath AS FullPath FROM ${db_table} WHERE FolderMount=$(sqlstr "${mountpoint}") AND FolderPath=$(sqlstr "${trimmed_folderpath}") AND FolderName=$(sqlstr "${foldername}");"
+# echo "# ${sqlq}"
+mapfile -t number_of_entries < <(sqlite3 "${databasepath}/${databasename}" "${sqlq}")
+
+# Number of checks. Fails if the given path is not found in the DB,
+# if more than one line is returned, or if the path is already
+# the same.
+if [[ ${#number_of_entries[@]} == 0 ]]
+then
+  >&2 echo "This folder is not found in the database. Exiting!"
+  exit 1
+elif [[ ${#number_of_entries[@]} != 1 ]]
+then
+  >&2 echo "Multiple folders were found in the database. Exiting!"
+  exit 1
+elif [[ "${number_of_entries[0]}" == "${newfolderpath}" ]]
+then
+  >&2 echo "This path is the same. Exiting!"
+  exit 1
+fi
+
+# The new mount point is the longest known mount point (or PreTrash mount point)
+# that the new folder path starts with. When there is none, the mount does not change.
+new_mount=${mountpoint}
+best=0
+for mp in "${CONF_mount_transfer_point}" "${CONF_mount_data_point}" "${CONF_mount_nextcloud_point}" \
+  "${CONF_mount_synology_point}" "${CONF_mount_projects_point}" "${CONF_mount_transfer_pretrashpoint}" \
+  "${CONF_mount_data_nextcloudpretrashpoint}" "${CONF_mount_nextcloud_nextcloudpretrashpoint}" \
+  "${CONF_mount_synology_nextcloudpretrashpoint}"
+do
+  [ -n "${mp}" ] || continue
+  if [[ "${newfolderpath}" == "${mp}/"* ]] && [ "${#mp}" -gt "${best}" ]
+  then
+    new_mount=${mp}
+    best=${#mp}
+  fi
+done
+trimmed_path=${newfolderpath#"${new_mount}/"}
+echo "${new_mount}"
+echo "${trimmed_path}"
+
+# SQL commands
+mkdir -p tmp
+sql_file="tmp/cmd_${ts}.sql"
+folder_id=$(ts_sql_select_field "${db_table}" "FolderID" "FolderMount||'/'||FolderPath||'/'||FolderName" "${folderpath}/${foldername}")
+ts_sql_update_field "${db_table}" "FolderPath" "${trimmed_path}" "FolderID" "${folder_id}" "${sql_file}"
+ts_sql_update_field "${db_table}" "FolderMount" "${new_mount}" "FolderID" "${folder_id}" "${sql_file}"
+cat << END_BLOCK >> "${sql_file}"
+/*
+------------------------------------------------------------------
+adding data in Actions for ${folderpath}/${foldername}
+------------------------------------------------------------------
+*/
+INSERT INTO Actions
+  (
+  FolderID,
+  Creator,
+  CreatorVersion,
+  ActionDate,
+  ActionName,
+  Comment
+  )
+VALUES (
+  $(sqlstr "${folder_id}"),
+  $(sqlstr "${creator}"),
+  $(sqlstr "${creatorversion}"),
+  $(sqlstr "${ts}"),
+  $(sqlstr "${action}"),
+  $(sqlstr "${a_comment}")
+  );
+
+END_BLOCK
+sqlite3 "${databasepath}/${databasename}" < "${sql_file}" && rm "${sql_file}"

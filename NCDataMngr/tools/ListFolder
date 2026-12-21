@@ -1,0 +1,89 @@
+#!/bin/bash
+# set -u
+
+# Author: Thomas Standaert - VIB Nucleomics Core - 2021-01-28
+# script: ParseNextCloudData
+# imported from nuc1 /opt/ncdatamanagement for #29, 2026-12-21
+# Stephane Plaisance (VIB Nucleomics Core) 2026-12-21; v1.1
+# changes: the search text goes through sqlstr (#21), so a quote in it does not break the SQL
+action="ListFolder"
+actionversion="1.0; 2021-01-28"
+#
+# aim: Showing all the actions from a specified folder. Dirname should
+# be the full path name, without including ${CONF_mount_X_point}.
+# So only starting from ${CONF_mount_X_path}.
+
+########################################################################
+# Edit here if necessary
+
+# in this part, you can add user-editable variable definitions
+# that are not already passed from the  main script
+#
+# non-editable code should be added below the line
+#
+####################### no user edits below this line ##################
+
+#################
+# initialisation
+#################
+
+# creator
+creator=${action}
+creatorversion=${actionversion}
+
+usage="# ------------------------------------------------------------------------------
+# Usage: '${scriptname}' -a '${action}' -p location=<NextCloud|Projects|Runs> -p dirname=<full path name>
+# ------------------------------------------------------------------------------
+# script version '${actionversion}'"
+
+
+#-------------------#
+# MAIN FUNCTIONS    #
+#-------------------#
+function fetch_sql_data()
+{
+    local sql_table=$1
+    local dirname=$2
+    local database="${CONF_database_path}/${CONF_database_name}"
+    local sql_query
+    sql_query="SELECT FolderMount || '/' || FolderPath || '/' || FolderName as FullPath, FolderSize, Status, datetime(ActionDate, 'unixepoch', 'localtime') as ActionDate, ActionName, ac.Comment
+        FROM ${sql_table} as db_table
+        JOIN Actions ac ON db_table.FolderID = ac.FolderID
+        WHERE FullPath LIKE $(sqlstr "%${dirname}%");"
+    gl_sql_result=$(sqlite3 -column -header "${database}" "${sql_query}")
+}
+function show_data()
+{
+    if [[ -z "${gl_sql_result}" ]]
+    then
+        echo 'Nothing Found. Exiting'
+        exit 1
+    else
+        echo "${gl_sql_result}"
+    fi
+}
+
+
+#-----------#
+# MAIN      #
+#-----------#
+if [ -z "${location}" ] || [ -z "${dirname}" ]
+then
+    echo "${usage}"
+    exit 1
+elif [ "${location}" == 'NextCloud' ] || [ "${location}" == 'Projects' ] || [ "${location}" == 'Runs' ]
+then
+    case ${location} in
+        NextCloud) db_table='NextCloud_Folders'
+        ;;
+        Runs) db_table='Folders'
+        ;;
+        Projects) db_table='Project_Folders'
+        ;;
+    esac
+    fetch_sql_data "${db_table}" "${dirname}"
+    show_data
+else
+    echo "${usage}"
+    exit 1
+fi

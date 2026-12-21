@@ -27,6 +27,9 @@ actiondate=$(date +%s)
 creator=${action}
 creatorversion=${actionversion}
 
+# the folder of the backup copies must exist (from the nuc1 copy, #29)
+mkdir -p "${databasepath}/backups"
+
 # create database from dump if not existing
 if [ -f "${databasepath}/${databasename}" ]; then
 	echo "# database ${databasename} already exists in ${databasepath}"

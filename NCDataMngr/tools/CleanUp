@@ -1,0 +1,214 @@
+#!/bin/bash
+# set -u
+
+# Author: Thomas Standaert - VIB Nucleomics Core - 2020-11-22
+# script: ParseNextCloudData
+# imported from nuc1 /opt/ncdatamanagement for #29, 2026-12-21
+# Stephane Plaisance (VIB Nucleomics Core) 2026-12-21; v1.2
+# changes (safety, #29):
+# - a protected folder is found in the list of protected folders, one folder per line
+#   (the nuc1 copy compared the folder with the whole list, so with two or more protected
+#   folders no folder was ever seen as protected)
+# - a folder with no known mount is skipped (the nuc1 copy used the mount of the last folder)
+# - the source folder is removed only when the copy worked and the two database updates worked
+# - the second rsync attempt copies the folder, not its content
+action="CleanUp"
+actionversion="1.1; 2021-01-28"
+#
+# aim: By using the file given by ListFoldersOlderThan, clean up
+# the folders of a specified location. This file is given with the
+# file parameter. The dry parameter allows to have a dry run. The clean
+# up is based on ${CONF_limitdefaults_X_days} to send folders to
+# PreTrash and ${CONF_limitdefaults_X_trash} to delete the folders.
+# Files protected by SetProtection are not processed.
+
+########################################################################
+# Edit here if necessary
+
+# in this part, you can add user-editable variable definitions
+# that are not already passed from the  main script
+#
+# non-editable code should be added below the line
+#
+####################### no user edits below this line ##################
+
+#################
+# initialisation
+#################
+
+# creator
+creator=${action}
+creatorversion=${actionversion}
+
+usage="# ------------------------------------------------------------------------------
+# Usage: '${scriptname}' -a '${action}' -p location=<NextCloud|Projects|Runs> -p file=[link to folderlist] -p dry=<TRUE|FALSE> (Default TRUE) -p script_safety=<TRUE|FALSE> (Default FALSE)
+# ------------------------------------------------------------------------------
+# script version '${actionversion}'"
+
+#-------------------#
+# HELPER FUNCTIONS  #
+#-------------------#
+# gl_protected_files: the full path of each protected folder, one per line
+function get_protected_files()
+{
+    local sql_table=$1
+    local database="${CONF_database_path}/${CONF_database_name}"
+    gl_protected_files=$(sqlite3 "${database}" "SELECT FolderMount || '/' || FolderPath || '/' || FolderName AS Folder FROM ${sql_table} WHERE Protection=1;")
+}
+
+# is_protected <path>: true when the path is in the list of protected folders
+function is_protected()
+{
+    [ -n "${gl_protected_files}" ] && grep -Fxq -- "$1" <<< "${gl_protected_files}"
+}
+
+
+#-------------------#
+# MAIN FUNCTIONS    #
+#-------------------#
+function clean_up()
+{
+    local db_table=$1
+    local files_to_be_archived=()
+    local files_to_be_deleted=()
+    local files_to_be_kept=()
+    local path date size
+    local list_file="${file}"
+    echo "Cleaning up ${db_table}"
+    get_protected_files "${db_table}"
+    while IFS=',' read -r path date size
+    do
+        [ -n "${path}" ] || continue
+        if ! is_protected "${path}"
+        then
+            if [[ ${path} != *'/PreTrash/'* ]]; then files_to_be_archived+=("${path}"); else files_to_be_deleted+=("${path}"); fi
+        else
+            files_to_be_kept+=("${path}")
+        fi
+    done <<< "$(grep -ve '^#' "${list_file}")"
+    if [[ ${dry} == 'TRUE' ]]
+    then
+        echo "Following files will be kept (${#files_to_be_kept[@]} files)"
+        for file in "${files_to_be_kept[@]}"
+        do
+            echo "${file}"
+        done
+        echo "Following files will be moved to PreTrash (${#files_to_be_archived[@]} files)"
+        for file in "${files_to_be_archived[@]}"
+        do
+            echo "${file}"
+        done
+        echo "Following files will be deleted (${#files_to_be_deleted[@]} files)"
+        for file in "${files_to_be_deleted[@]}"
+        do
+            echo "${file}"
+        done
+    elif [[ ${dry} == 'FALSE' ]]
+    then
+
+        declare -A mountpoints=(
+            ["Nc_Nextvib"]="${CONF_mount_data_point},${CONF_mount_data_nextcloudpath},${CONF_mount_data_nextcloudpretrash}"
+            ["Nc_NextCloud"]="${CONF_mount_nextcloud_point},${CONF_mount_nextcloud_nextcloudpath},${CONF_mount_nextcloud_nextcloudpretrash}"
+            ["Nc_Synology"]="${CONF_mount_synology_point},${CONF_mount_synology_nextcloudpath},${CONF_mount_synology_nextcloudpretrash}"
+            ["Runs"]="${CONF_mount_transfer_point},${CONF_mount_transfer_path},${CONF_mount_transfer_pretrash}"
+        )
+
+        local key array_mountpoint array_path archive mount_point archive_folder
+        for file in "${files_to_be_archived[@]}"
+        do
+            mount_point=""
+            for key in "${!mountpoints[@]}"
+            do
+                array_mountpoint=$(echo "${mountpoints[${key}]}" | cut -f1 -d ',')
+                array_path=$(echo "${mountpoints[${key}]}" | cut -f2 -d ',')
+                archive=$(echo "${mountpoints[${key}]}" | cut -f3 -d ',')
+                if [ -n "${array_mountpoint}" ] && [[ ${file} == "${array_mountpoint}/${array_path}/"* ]]
+                then
+                    mount_point="${array_mountpoint}"
+                    break
+                fi
+            done
+            if [ -z "${mount_point}" ]
+            then
+                echo "No known mount for ${file}, skipping"
+                continue
+            fi
+
+            echo "Moving to ${mount_point}"
+            cd "${mount_point}" || continue
+
+            archive_folder="${archive}/$(basename "$(dirname "${file}")")"
+            echo "Archive folder is ${archive_folder}"
+            [ ! -d "${archive_folder}" ] && mkdir -p "${archive_folder}"
+            echo "Moving ${file} to ${archive_folder} and putting a status pre_trashed"
+            if ! rsync -av "${file}" "${archive_folder}/"; then
+                echo "$(date): Transfer FAILED on first attempt, retrying..."
+                if ! rsync -av "${file}" "${archive_folder}/"; then
+                    echo "$(date): Transfer FAILED, source files preserved."
+                    continue  # Skip to next file in the for loop
+                fi
+                echo "$(date): Transfer successful after failed attempt."
+            else
+                echo "$(date): Transfer successful."
+            fi
+
+            # Runs only if rsync succeeded (either on first or second attempt)
+            echo "${file} moved to ${archive_folder} and putting a status pre_trashed"
+            cd "${CONF_mount_programrunpath}" || exit 1
+            if ./NCDataMngr.sh -a SetFolderStatus -p folderpath="$(dirname "${file}")" -p foldername="$(basename "${file}")" -p folderstatus='pre_trashed' \
+                && ./NCDataMngr.sh -a SetFolderPath -p folderpath="$(dirname "${file}")" -p foldername="$(basename "${file}")" -p newfolderpath="${archive_folder}" -p comment="Changed path from $(dirname "${file}") to ${archive_folder}"
+            then
+                rm -rf "${file}"
+            else
+                echo "$(date): the database update FAILED, source folder ${file} preserved."
+            fi
+        done
+        for file in "${files_to_be_deleted[@]}"
+        do
+            if [[ ${script_safety} == 'FALSE' ]]
+            then
+                echo "Removing ${file} and putting status deleted"
+                rm -rf "${file}"
+                cd "${CONF_mount_programrunpath}" || exit 1
+                ./NCDataMngr.sh -a SetFolderStatus -p folderpath="$(dirname "${file}")" -p foldername="$(basename "${file}")" -p folderstatus='deleted'
+            fi
+        done
+    else
+        echo "Please give in a valid dry options"
+        exit 1
+    fi
+}
+
+function clean_up_projects()
+{
+    echo 'Cleaning up projects'
+    while IFS=',' read -r path date size
+    do
+        echo "${path}"
+    done <<< "$(tail -n +2 "${file}")"
+}
+
+
+#-----------#
+# MAIN      #
+#-----------#
+if [ -z "${location}" ] || [ -z "${file}" ] || [ ! -f "${file}" ]
+then
+    echo "${usage}"
+    exit 1
+elif [ "${location}" == 'NextCloud' ] || [ "${location}" == 'Projects' ] || [ "${location}" == 'Runs' ]
+then
+    [ -z "${dry}" ] && dry='TRUE'
+    [ -z "${script_safety}" ] && script_safety='FALSE'
+    case ${location} in
+        NextCloud) clean_up 'NextCloud_Folders'
+        ;;
+        Runs) clean_up 'Folders'
+        ;;
+        Projects) clean_up_projects
+        ;;
+    esac
+else
+    echo "${usage}"
+    exit 1
+fi

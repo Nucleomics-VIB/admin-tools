@@ -1,0 +1,338 @@
+#!/bin/bash
+# set -u
+
+# Author: Thomas Standaert - VIB Nucleomics Core - 2022-09-14
+# script: ParseNextCloudData
+# imported from nuc1 /opt/ncdatamanagement for #29, 2026-12-21
+# Stephane Plaisance (VIB Nucleomics Core) 2026-12-21; v1.1
+# changes: SQL values go through sqlstr (#21); the mysql password stays in the file
+# named by ${CONF_nextcloud_mysqlconffile} (not in this repo)
+action="AddNextCloudFolders"
+actionversion="1.0; 2022-09-14"
+#
+# aim: Add to the database the folders found in 
+#${CONF_mount_data_point}/${CONF_mount_data_nextcloudpath}
+# The functions are different than elsewhere, due to using the
+# preffered POSIX notation. This is just funciton_name() {...}
+
+#######################################################################
+# Edit here if necessary
+
+# Adapt this is new Nextcloud shares are added
+declare -A gl_mountpoints=( 
+    ["${CONF_mount_data_alias}"]="${CONF_mount_data_point}/\
+${CONF_mount_data_nextcloudpath}"
+    ["${CONF_mount_nextcloud_alias}"]="${CONF_mount_nextcloud_point}/\
+${CONF_mount_nextcloud_nextcloudpath}"
+    ["${CONF_mount_synology_alias}"]="${CONF_mount_synology_point}/\
+${CONF_mount_synology_nextcloudpath}"
+)
+declare -A gl_folderlists
+readonly gl_sql_output_file='tmp/sql_outputfile'
+readonly gl_db_folder_food="$CONF_nextcloud_tmpfolder/inputfilesql"
+
+####################### no user edits below this line ################
+
+
+#################
+# initialisation
+#################
+
+# creator
+creator=${action}
+creatorversion=${actionversion}
+
+usage="# ------------------------------------------------------------------------------
+# Usage: '${scriptname}' -a '${action}'
+# ------------------------------------------------------------------------------
+# script version '${actionversion}'"
+
+#------------------#
+# HELPER FUNCTIONS #
+#------------------#
+establish_SSH_NextCloud()
+{
+    # Establish a SSH tunnel to the MySQL DB.
+    echo "This is ${FUNCNAME[0]}"
+
+    local ssh_sql_port="$CONF_nextcloud_nextnucport"
+    local ssh_local_sql_port="$CONF_nextcloud_localnextnucport"
+    local ssh_server="$CONF_nextcloud_nextnucaddr"
+    local ssh_key_location="${CONF_duc_sshkey}"
+    local ssh_user="${CONF_duc_sshusr}"
+
+    if [ -f "${ssh_key_location}" ]
+    then
+        ssh -N -i $ssh_key_location -L \
+        $ssh_local_sql_port:127.0.0.1:$ssh_sql_port \
+        $ssh_user@$ssh_server &
+        gl_ssh_tunnel_pid=$(echo $!); gl_ssh_tunnel_status=$(echo $?)
+    else
+        echo "Your ssh key does not exist!"
+        exit 1
+    fi
+}
+
+get_NextCloud_files()
+{
+    # We will query find for this
+    echo "This is ${FUNCNAME[0]}"
+    for key in "${!gl_mountpoints[@]}"
+    do
+        gl_folderlists+=([${key}]=$(find ${gl_mountpoints[${key}]} -mindepth 2 \
+        -maxdepth 2 -type d ! -name '9*' && find ${gl_mountpoints[${key}]}/PreTrash \
+        -mindepth 2 -maxdepth 2 -type d ! -name '9*' ))
+    done
+}
+
+get_NextCloud_activity()
+{
+    # We will fetch the NC activity here
+    echo "This is ${FUNCNAME[0]}"
+    local readonly sql_query="USE nextcloud; SELECT * FROM oc_activity\
+     WHERE (type='public_links' OR type='shared') \
+     AND subject!='link_expired';"
+    local credential_file="${CONF_nextcloud_mysqlconffile}"
+    local ssh_local_sql_port="$CONF_nextcloud_localnextnucport"
+    # Sleep to be sure connection is made
+    sleep 2
+    mysql --defaults-extra-file="${credential_file}" -N -h 127.0.0.1 \
+    -P $ssh_local_sql_port <<<"${sql_query}" > "${gl_sql_output_file}" 
+}
+
+get_duc_size()
+{
+    # We will use duc for this to search info
+    echo "This is ${FUNCNAME[0]}"
+    local path=$1
+    declare -A duc_databases=( 
+    ["${CONF_mount_data_point}/\
+${CONF_mount_data_nextcloudpath}"]="${CONF_duc_nuc1datadb}"
+    ["${CONF_mount_nextcloud_point}/\
+${CONF_mount_nextcloud_nextcloudpath}"]="${CONF_duc_nuc1nextclouddb}"
+    ["${CONF_mount_synology_point}/\
+${CONF_mount_synology_nextcloudpath}"]="${CONF_duc_nuc1synologydb}"
+)
+    # We need to remove PreTrash, this is done with //wordtoremove/
+    local folder_path=$(dirname $(dirname "${path//'PreTrash'\//}"))
+    ts_get_folder_size_nuc1 "${duc_databases[${folder_path}]}" "${path}"
+    echo "ts_get_folder_size_nuc1 ${duc_databases[${folder_path}]} ${path}" >> tmp/duc_output
+}
+
+get_date_from_db_dump()
+{
+    echo "This is ${FUNCNAME[0]}"
+    # Might rewrite this later to see if a loop can be used.
+    local db_string="${1}"
+    local grep_result_public=$(grep -w "shared" "${gl_sql_output_file}"\
+    | grep "/${db_string}" | tail -1 | cut -f2)
+    local grep_result_shared=$(grep -w "public_links" "${gl_sql_output_file}" \
+    | grep "/${db_string}" | tail -1 | cut -f2)
+    [ -z "${grep_result_public}" ] && gl_date_public='N/A' \
+    || gl_date_public="${grep_result_public}"
+    [ -z "${grep_result_shared}" ] && gl_date_shared='N/A' \
+    || gl_date_shared="${grep_result_shared}"
+}
+
+# This inserts an action into the DB
+# 1st argument is the foldername to link the action to
+# 2nd argument is a hash array containing the info needed to fill in the action
+# Even if empty, still make an entry for the value in the hash array
+function insert_actions()
+{
+    local foldername=$1
+    local -n value_hash=$2
+
+    printf "%s \n" "INSERT INTO Actions
+        (
+        FolderID,
+        Creator,
+        CreatorVersion,
+        ActionDate,
+        ActionName,
+        Comment
+        ) SELECT
+        FolderID,
+        $(sqlstr "${value_hash[Creator]}"),
+        $(sqlstr "${value_hash[CreatorVersion]}"),
+        $(sqlstr "${value_hash[ActionDate]}"),
+        $(sqlstr "${value_hash[ActionName]}"),
+        $(sqlstr "${value_hash[Comment]}")
+        FROM NextCloud_Folders
+        WHERE FolderName = $(sqlstr "${foldername}");"
+
+}
+
+#--------------------#
+# MAIN FUNCTIONS     #
+#--------------------#
+requirement_check()
+{
+    # What is needed here:
+    # - Check the connection to the nextcloud DB
+    establish_SSH_NextCloud
+    # - Check if all files are needed (which files)
+    echo "This is ${FUNCNAME[0]}"
+}
+
+fetch_data()
+{
+    # What is needed here:
+    # Fetch Data, which one
+    get_NextCloud_files
+    #   - If shared/downloaded
+    get_NextCloud_activity
+    echo "This is ${FUNCNAME[0]}"
+}
+
+process_data()
+{
+    # What is needed here
+    # - Prepare the fetched data so that it can be inserted into the DB
+    #       by using the different data sets we got into one table
+    #       to be later inserted. We 
+    #       might also need to search for more data.
+        # Size will also be searched here.  
+    echo "This is ${FUNCNAME[0]}"
+    local run_types=$CONF_nextcloud_runtypes
+    > "${gl_db_folder_food}"
+    for location in "${!gl_folderlists[@]}"
+    do
+        case "${location}" in
+            "${CONF_mount_data_alias}")
+                mount="${CONF_mount_data_point}";;
+            "${CONF_mount_nextcloud_alias}")
+                mount="${CONF_mount_nextcloud_point}";;
+            "${CONF_mount_synology_alias}")
+                mount="${CONF_mount_synology_point}";;
+        esac
+        for file in ${gl_folderlists[${location}]}
+        do
+            local foldername=$(basename "${file}")
+            # Sed can used any delimiter 
+            # Ref: https://stackoverflow.com/questions/27787536/how-to-pass-a-variable-containing-slashes-to-sed
+            local path=$(dirname "${file}" | sed "s~${mount}\/~~g")
+            local project_number=$(echo "${foldername}" | \
+            egrep -o '^((exp)*([0-9]{4}-)*)*[0-9]{4}' | sed 's/exp//g')
+            [[ -z $project_number ]] && project_number='N/A'
+            local run_type=$(echo ${path} | sed -e 's/.\+\/[0-9]\+_//')
+            # local run_type=$(basename $path | cut -f2 -d '_')
+            # ! echo $run_types | grep -q $run_type && local run_type='Undetermined'
+            get_duc_size "${file}"
+            get_date_from_db_dump "${foldername}"
+            # The date command transforms the date given by stat in 
+            # epoch timestamp. The stat gets the date of modified by
+            # which we decided is the closest to creation date.
+            local stat_date=$(date "+%s" -d "$(stat ${file} \
+            | grep -i modify | cut -f2,3 -d ' ')")
+            local output_string="${mount},${path},${foldername},\
+            ${run_type},${DUC_SIZE},${project_number},\
+            ${stat_date},${gl_date_shared},${gl_date_public}"
+            awk 'BEGIN {OFS=""} {$1=$1;print}'<<<"${output_string}" \
+            >> "${gl_db_folder_food}"
+        done
+    done
+}
+
+insert_into_db()
+{
+    # What is needed here
+    # Prepare the SQL command to be inserted to the DB 
+    # and insert it in there
+    echo "This is ${FUNCNAME[0]}"
+    local sql_input_commands="$CONF_nextcloud_tmpfolder/sql_input_commands.sql"
+    > $sql_input_commands
+    local database="$CONF_database_path/$CONF_database_name"
+    while IFS=',' read foldermount folderpath foldername foldertype \
+    foldersize projectnumber modifieddate deliverydate downloaddate
+    do
+    local status='added'
+        if [[ $deliverydate != 'N/A' ]]
+        then
+            local status='delivered'
+        fi
+        printf "Inserting into DB: \n\
+            FolderMount: $foldermount \n\
+            FolderPath: $folderpath \n\
+            FolderName: $foldername \n\
+            FolderType: $foldertype \n\
+            FolderSize: $foldersize \n\
+            ProjectNumber: $projectnumber \n\
+            Status: $status \n\
+            "
+
+        printf "%s \n" "INSERT OR IGNORE INTO NextCloud_Folders
+            (
+            FolderMount,
+            FolderPath,
+            FolderName,
+            FolderType,
+            FolderSize,
+            ProjectNumber,
+            Status
+            )
+            VALUES
+            (
+            $(sqlstr "${foldermount}"),
+            $(sqlstr "${folderpath}"),
+            $(sqlstr "${foldername}"),
+            $(sqlstr "${foldertype}"),
+            $(sqlstr "${foldersize}"),
+            $(sqlstr "${projectnumber}"),
+            $(sqlstr "${status}")
+            );" >> $sql_input_commands
+
+        # Declare actions to be added in a hash table
+        printf "Inserting actions: \n"
+        declare -A action_table=(
+            ["Creator"]="$action"
+            ["CreatorVersion"]="$actionversion"
+            ["ActionDate"]="${modifieddate}"
+            ["ActionName"]="$action"
+            ["Comment"]="Modified the folder"
+        )
+        insert_actions "${foldername}" action_table | tee -a $sql_input_commands
+        if [[ $deliverydate != 'N/A' ]]
+        then
+            declare -A action_table=(
+                ["Creator"]="$action"
+                ["CreatorVersion"]="$actionversion"
+                ["ActionDate"]="${deliverydate}"
+                ["ActionName"]="$action"
+                ["Comment"]="Shared the folder"
+            )
+            insert_actions "${foldername}" action_table | tee -a $sql_input_commands
+        fi
+        if [[ $downloaddate != 'N/A' ]]
+        then
+            declare -A action_table=(
+                ["Creator"]="$action"
+                ["CreatorVersion"]="$actionversion"
+                ["ActionDate"]="${downloaddate}"
+                ["ActionName"]="$action"
+                ["Comment"]="Downloaded the folder"
+            )
+            insert_actions "${foldername}" action_table | tee -a $sql_input_commands
+        fi
+    done < "${gl_db_folder_food}"
+    sqlite3 $database < $sql_input_commands
+}
+
+clean_up()
+{
+    # What is needed here
+    # Clean up any files, connections etc that were made.
+    echo "This is ${FUNCNAME[0]}"
+    kill $gl_ssh_tunnel_pid
+}
+
+#---------------#
+# MAIN          #
+#---------------#
+requirement_check
+fetch_data
+process_data
+insert_into_db
+clean_up
+
+exit 0

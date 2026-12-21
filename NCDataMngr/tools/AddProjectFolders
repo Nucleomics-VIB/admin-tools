@@ -1,0 +1,105 @@
+#!/bin/bash
+# set -u
+
+# Author: Thomas Standaert - VIB Nucleomics Core - 2020-09-15
+# script: ParseNextCloudData
+# imported from nuc1 /opt/ncdatamanagement for #29, 2026-12-21
+# Stephane Plaisance (VIB Nucleomics Core) 2026-12-21; v1.2
+action="AddProjectFolders"
+actionversion="1.1; 2020-02-09"
+#
+# aim: Initialisation of the Projects DB
+# the SQL goes through ts_insert_sql_projects (shared/ts_sqlite_functions.sh)
+# the DUC size comes from the local duc or via ssh, as set by ${CONF_duc_access}
+#
+
+########################################################################
+# Edit here if necessary
+
+# in this part, you can add user-editable variable definitions
+# that are not already passed from the  main script
+#
+# non-editable code should be added below the line
+#
+####################### no user edits below this line ##################
+
+#################
+# initialisation
+#################
+
+# creator
+creator=${action}
+creatorversion=${actionversion}
+
+usage="# ------------------------------------------------------------------------------
+# Usage: '${scriptname}' -a '${action}'
+# ------------------------------------------------------------------------------
+# script version '${actionversion}'"
+
+#------------------#
+# HELPER FUNCTIONS #
+#------------------#
+
+#--------------------#
+# MAIN FUNCTIONS     #
+#--------------------#
+# This function fetches all the data in the Project folder
+# First, all the "archived" projects (in a folder NNNN-NNNN) are searched
+# Then, all the non-archived projects are added
+# Each folder is one line, so a name with a space stays whole
+project_fetch_data()
+{
+    local project_path="${CONF_mount_projects_projectspath}"
+    local projects_string=""
+    echo "entering fetch_data"
+    cd "${CONF_mount_projects_point}" || exit 1
+    echo "${project_path}"
+    # Search first all archived projects, then all the non-archived projects
+    projects_string=$(find "${project_path}" -maxdepth 2 -type d -regextype sed -regex '.*/[0-9]\{4\}-[0-9]\{4\}/.*' | sort -n
+        find "${project_path}" -maxdepth 1 -type d -regextype sed -regex '.*/[0-9]\{4\}_.*' | sort -n)
+    # Create array based on find result
+    readarray -t PROJECTS <<< "${projects_string}"
+}
+
+# This function process the data given by the array from project_fetch_data()
+# It uses ts_get_folder_size_*() to get the size and ts_get_date_from_stat() to get the stat date.
+# It puts all the needed info into an array
+project_process_data()
+{
+    echo "process data function"
+    local nuc1ducdatadb=${CONF_duc_nuc1datadb}
+    local i project_path project_name project_exp_nbr status
+    local tLen=${#PROJECTS[@]}
+    local processed=()
+    for (( i=0; i<tLen; i++ ));
+    do
+        # skip an empty line
+        [ -n "${PROJECTS[$i]}" ] || continue
+        project_path="${CONF_mount_projects_point}/$(dirname "${PROJECTS[$i]}")"
+        project_name=$(basename "${PROJECTS[$i]}")
+        project_exp_nbr=$(echo "${project_name}" | cut -c1-4)
+        status='added'
+        case ${CONF_duc_access} in
+          nuc1local) ts_get_folder_size_local "${nuc1ducdatadb}" "${project_path}/${project_name}" ;;
+          nuc1ssh)   ts_get_folder_size_nuc1 "${nuc1ducdatadb}" "${project_path}/${project_name}" ;;
+          *) >&2 echo "invalid CONF_duc_access options: ${CONF_duc_access} in run_config.yaml"; exit 1 ;;
+        esac
+        ts_get_date_from_stat "${project_path}/${project_name}"
+        processed+=("${CONF_mount_projects_point},$(dirname "${PROJECTS[$i]}"),${project_name},${DUC_SIZE},${project_exp_nbr},${status},${MODIFIED_STAT_DATE}")
+    done
+    PROJECTS=("${processed[@]}")
+
+    for project in "${PROJECTS[@]}"
+    do
+        echo "${project}"
+    done
+}
+
+#---------------#
+# MAIN          #
+#---------------#
+project_fetch_data
+project_process_data
+ts_insert_sql_projects "${PROJECTS[@]}"
+
+exit 0
