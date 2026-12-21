@@ -127,6 +127,17 @@ README v1.4 tells the customer to check each archive (`.tar` or `.tar.gz`) with 
 
 *[[back-to-top](#top)]*  
 
+## **delivery_folder_check.sh**
+
+Check a Nextcloud delivery folder after a delivery with **[delivery_folder_check.sh](delivery_folder_check.sh)**. It prints one `ok` or `FAIL` line per check: the folder exists, `<expnum>_archive.tar.sha256` is there and `sha256sum -c` passes, no `*_md5.txt` file, and `README.txt` says `delivery README` v1.3 or newer. It never changes the folder. Exit 0 = pass, 1 = a check fails, 2 = usage error. Test: `tests/delivery_folder_check_test.sh`.
+
+```bash
+# usage: delivery_folder_check.sh [-n|--no-verify-data] <delivery folder> [<expnum>]
+# -n skips the slow 'sha256sum -c' check for big archives
+```
+
+*[[back-to-top](#top)]*  
+
 ## **runandlog.sh**
 
 Monitor somme script over time with **[runandlog.sh](runandlog.sh)**.
