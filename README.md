@@ -146,6 +146,12 @@ Monitor somme script over time with **[runandlog.sh](runandlog.sh)**.
 # usage: runandlog <command> <parameters>
 ```
 
+*[[back-to-top](#top)]*  
+
+## **PacBio sample-sheet validator and cleaner**
+
+This tool now lives in its own repo: **[pacbio-samplesheet-validator-cleaner](https://github.com/Nucleomics-VIB/pacbio-samplesheet-validator-cleaner)**.
+
 *[[back-to-top](#top)]*  
 
 <hr>
