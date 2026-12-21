@@ -6,3 +6,6 @@ SonOfYamad/*
 JRaes*
 backup_*.sh
 .github/instructions/aikido_rules.instructions.md
+# the tools make these databases from the dump with CreateEmptyDB
+NCProjectMngr/NCProjectDB.sqlite
+NCDataMngr/NCDataMngr.sqlite
