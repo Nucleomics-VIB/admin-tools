@@ -1,8 +1,10 @@
 #!/bin/bash
 
 # script: AddIlluminaFolders
+# FolderMount and the two Actions rows (run date, entry added) come from the nuc1 copy, #29
+# Stephane Plaisance (VIB Nucleomics Core) 2026-12-21; v0.2
 action="AddIlluminaFolders"
-actionversion="0.1; 2020-09-11"
+actionversion="0.2; 2026-12-21"
 #
 # aim: add new records in the database for all new Illumina Folders found in
 # ${CONF_mount_transfer_point}/${CONF_mount_transfer_path} 
@@ -121,6 +123,9 @@ for platform in ${targets[*]}; do
     
     # restrict to last 6 digits as some folders have longer date strings YYYY io YY
     rdate="${rdate: -6}"
+    # the run date as epoch: the first Actions row ('Run created on sequencer') uses it (from nuc1, #29)
+    # GNU date (Linux) or BSD date (macOS)
+    epoch_rdate=$(date -d "${rdate}" +%s 2>/dev/null || date -j -f %y%m%d "${rdate}" +%s 2>/dev/null || echo "${ts}")
 
     # get folder size from DUC (several possible ways based on ${CONF_duc_access} !)
     case ${CONF_duc_access} in
@@ -150,8 +155,9 @@ INSERT OR IGNORE INTO Folders
   (
   Creator, 
   CreatorVersion, 
-  DBAddDate, 
-  FolderPath, 
+  DBAddDate,
+  FolderMount,
+  FolderPath,
   FolderName, 
   FolderSize, 
   Protection, 
@@ -169,6 +175,7 @@ VALUES (
   $(sqlstr "${creator}"),
   $(sqlstr "${creatorversion}"),
   $(sqlstr "${actiondate}"),
+  $(sqlstr "${mountpoint}"),
   $(sqlstr "${folderpath}"),
   $(sqlstr "${foldername}"),
   $(sqlstr "${foldersize}"),
@@ -203,10 +210,29 @@ VALUES (
   last_insert_rowid(),
   $(sqlstr "${creator}"),
   $(sqlstr "${creatorversion}"),
+  $(sqlstr "${epoch_rdate}"),
+  $(sqlstr "${action}"),
+  'Run created on sequencer'
+  );
+
+INSERT OR IGNORE INTO Actions
+  (
+  FolderID,
+  Creator,
+  CreatorVersion,
+  ActionDate,
+  ActionName,
+  Comment
+  )
+SELECT
+  FolderID,
+  $(sqlstr "${creator}"),
+  $(sqlstr "${creatorversion}"),
   $(sqlstr "${actiondate}"),
   $(sqlstr "${action}"),
-  $(sqlstr "${comment}")
-  );
+  $(sqlstr "Entry added in database${comment:+ (${comment})}")
+  FROM Folders
+  WHERE FolderPath = $(sqlstr "${folderpath}") AND FolderName = $(sqlstr "${foldername}");
 
 -- ----------------------------------------------------------------
 

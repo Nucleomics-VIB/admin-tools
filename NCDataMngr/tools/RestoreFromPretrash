@@ -1,0 +1,108 @@
+#!/bin/bash
+# set -u
+
+# Author: Thomas Standaert - VIB Nucleomics Core - 2020-11-22
+# script: ParseNextCloudData
+# imported from nuc1 /opt/ncdatamanagement for #29, 2026-12-21
+# Stephane Plaisance (VIB Nucleomics Core) 2026-12-21; v1.1
+# changes (#29): no eval, every name is quoted; the folder is copied first and the database
+# is changed only when the copy worked (the nuc1 copy changed the database first)
+action="RestoreFromPretrash"
+actionversion="1.0; 2022-03-17"
+#
+# aim: Restore a specific folder from the PreTrash, and log it as an
+# action in the database. Folder will also be copied from the
+# PreTrash folder to it's original folder. DB FolderPath will be
+# changed back. Actions will not be deleted but new action entry
+# will be added. Dirname should be the full path name
+# NOTE: the folder in the PreTrash stays there (rsync copies it)
+
+########################################################################
+# Edit here if necessary
+
+# in this part, you can add user-editable variable definitions
+# that are not already passed from the  main script
+#
+# non-editable code should be added below the line
+#
+####################### no user edits below this line ##################
+
+#################
+# initialisation
+#################
+
+# creator
+creator=${action}
+creatorversion=${actionversion}
+
+usage="# ------------------------------------------------------------------------------
+# Usage: '${scriptname}' -a '${action}' -p location=<NextCloud|Projects|Runs>
+-p dirname=<full path name>
+-p newPath=<new location> (optional)
+-p verbose=<TRUE|FALSE> (optional, default FALSE)
+-p comment=<string comment> (optional)
+# ------------------------------------------------------------------------------
+# script version '${actionversion}'"
+
+
+#-------------------#
+# MAIN FUNCTIONS    #
+#-------------------#
+
+modify_folder_path(){
+    local folder_path folder_name
+    folder_path="$(dirname "${dirname}")"
+    folder_name="$(basename "${dirname}")"
+
+    cd "${CONF_mount_programrunpath}" || exit 1
+    [[ ${verbose} == 'TRUE' ]] && echo "Changing the path of ${folder_path}/${folder_name} to ${newPath}"
+    ./NCDataMngr.sh -a SetFolderPath -p folderpath="${folder_path}" \
+        -p foldername="${folder_name}" -p newfolderpath="${newPath}" \
+        -p comment="Changed path from ${folder_path} to ${newPath}" || exit 1
+    # Set new status
+    [[ ${verbose} == 'TRUE' ]] && echo "Changing the status of ${newPath}/${folder_name} to recovered"
+    ./NCDataMngr.sh -a SetFolderStatus \
+        -p folderpath="${newPath}" -p foldername="${folder_name}" \
+        -p folderstatus='recovered' -p comment="${comment}" || exit 1
+}
+
+move_folder(){
+    local rsync_options='-ah'
+    [ "${verbose}" == 'TRUE' ] && rsync_options='-avh'
+    # Remove the last / in a path so that the entire folder will be
+    # copied under the given folder, and not it's content.
+    local source_dir="${dirname}"
+    [[ "${source_dir}" == */ ]] && source_dir="${source_dir%/}"
+    [[ ${verbose} == 'TRUE' ]] && echo "rsync ${rsync_options} --progress ${source_dir} ${newPath}"
+    rsync "${rsync_options}" --progress "${source_dir}" "${newPath}"
+}
+
+#-----------#
+# MAIN      #
+#-----------#
+if [ -z "${location}" ] || [ -z "${dirname}" ]
+then
+    echo "${usage}"
+    exit 1
+elif [ "${location}" == 'NextCloud' ] || [ "${location}" == 'Runs' ]
+then
+    [[ -z ${verbose} ]] && verbose='FALSE'
+    # default: the folder above, without the PreTrash level
+    [[ -z ${newPath} ]] \
+    && newPath="$(dirname "${dirname}" | sed 's/[Pp]re[Tt]rash\///')"
+    [[ -z ${comment} ]] && comment='Recovered from PreTrash'
+
+    # Execute main functions
+    if [[ "${verbose}" == 'TRUE' ]]
+    then
+        printf "Command used is:
+%s -a %s -p location=%s -p dirname=%s -p newPath=%s -p verbose=%s \
+-p comment=%s \n" "${scriptname}" "${action}" "${location}" "${dirname}" \
+"${newPath}" "${verbose}" "${comment}"
+    fi
+    move_folder || { echo "The copy failed: the database is not changed"; exit 1; }
+    modify_folder_path
+else
+    echo "${usage}"
+    exit 1
+fi

@@ -1,0 +1,141 @@
+#!/bin/bash
+
+# Author: Thomas Standaert - VIB Nucleomics Core - 2020-09-15
+# script: UpdateAllNextCloudSizes
+# imported from nuc1 /opt/ncdatamanagement for #29, 2026-12-21
+# Stephane Plaisance (VIB Nucleomics Core) 2026-12-21; v1.1
+# changes (#29): the SQL goes through the quoted ts_ functions (#21); the clean up removes files
+# of ${CONF_nextcloud_tmpfolder} (the nuc1 copy used a variable that was never set, so it tried to
+# remove files in /); the names are quoted
+action="UpdateAllNextCloudSizes"
+actionversion="1.0; 2020-19-11"
+#
+# aim: updates the size of NextCloud or Project folders, based on
+# values out of DUC.
+
+########################################################################
+# Edit here if necessary
+
+# in this part, you can add user-editable variable definitions
+# that are not already passed from the  main script
+#
+# non-editable code should be added below the line
+#
+####################### no user edits below this line ##################
+
+#################
+# initialisation
+#################
+
+# creator
+creator=${action}
+creatorversion=${actionversion}
+
+usage="# ------------------------------------------------------------------------------
+# Usage: '${scriptname}' -a '${action}' -p location=<NextCloud|Projects>
+# ------------------------------------------------------------------------------
+# script version '${actionversion}'"
+
+#-------------------#
+# MAIN FUNCTIONS    #
+#-------------------#
+function select_all_data()
+{
+    local db="${CONF_database_path}/${CONF_database_name}"
+    local sql_table=$1
+    local full_path=$2
+    local sql_query="SELECT FolderID, FolderMount, FolderPath, FolderName, FolderSize FROM ${sql_table}"
+    local ducdb="${CONF_duc_nuc1datadb}"
+    declare -ag gl_sql_nc_results
+    declare -A duc_dbs=(
+                ["${CONF_mount_data_point}"]="${CONF_duc_nuc1datadb}"
+                ["${CONF_mount_nextcloud_point}"]="${CONF_duc_nuc1nextclouddb}"
+                ["${CONF_mount_synology_point}"]="${CONF_duc_nuc1synologydb}"
+            )
+    [ "${location}" == 'NextCloud' ] && sql_query="${sql_query} WHERE Status != 'deleted'"
+    while IFS='|' read -r ncid ncmount ncpath ncname ncsize
+    do
+        if [ "${location}" == 'NextCloud' ]
+        then
+            full_path="${ncmount}"
+            ducdb="${duc_dbs[${ncmount}]}"
+        fi
+        echo -n "# getting DUC size for: ${full_path}/${ncpath}/${ncname}"
+        # test if folder is currently on the share
+        folder_exists "${full_path}/${ncpath}/${ncname}" \
+        || {  echo " | not found on share"; continue; }
+
+        # To be replaced once on nuc01
+        ts_get_folder_size_local "${ducdb}" "${full_path}/${ncpath}/${ncname}" < /dev/null
+        # ---
+        if [[ ${ncsize} != "${DUC_SIZE}" ]]
+        then
+            gl_sql_nc_results+=("${ncid},${DUC_SIZE},${ncname}")
+        fi
+    done < <(sqlite3 "${db}" "${sql_query}")
+    echo 'Projects are '"${gl_sql_nc_results[@]}"
+}
+
+function update_project_sql()
+{
+    local sql_table=$1
+    local sql_where_field='FolderID'
+    local sql_update_field='FolderSize'
+    local sql_file="${CONF_nextcloud_tmpfolder}/sql_input_commands.sql"
+    : > "${sql_file}"
+    local db="${CONF_database_path}/${CONF_database_name}"
+    local project
+    for project in "${gl_sql_nc_results[@]}"
+    do
+        while IFS=',' read -r id size name
+        do
+            echo "Updating ${name}"
+            ts_sql_update_field "${sql_table}" "${sql_update_field}" "${size}" "${sql_where_field}" "${id}" "${sql_file}"
+            declare -A action_table=(
+                ["Creator"]="${action}"
+                ["CreatorVersion"]="${actionversion}"
+                ["ActionDate"]="$(date +%s)"
+                ["ActionName"]="${action}"
+                ["Comment"]="Size modified to ${size}"
+            )
+            ts_insert_actions "${name}" "${sql_table}" action_table >> "${sql_file}"
+        done <<< "${project}"
+    done
+    sqlite3 "${db}" < "${sql_file}"
+}
+
+function clean_up()
+{
+    local tmpfolder="${CONF_nextcloud_tmpfolder}"
+    local rmfile
+    [ -d "${tmpfolder}" ] || return 0
+    for rmfile in $(ls "${tmpfolder}" --ignore="*.sql" --ignore="output.txt")
+    do
+        echo "${rmfile}" 'will be removed'
+        rm "${tmpfolder}/${rmfile}"
+    done
+}
+trap clean_up EXIT
+
+#-------#
+# MAIN  #
+#-------#
+if [ -z "${location}" ]
+then
+    echo "${usage}"
+    exit 1
+elif [ "${location}" == 'NextCloud' ] || [ "${location}" == 'Projects' ]
+then
+    case ${location} in
+        NextCloud) sql_table='NextCloud_Folders'
+        ;;
+        Projects) sql_table='Project_Folders'
+            full_path=${CONF_mount_projects_point}
+        ;;
+    esac
+    select_all_data "${sql_table}" "${full_path}"
+    update_project_sql "${sql_table}" "${full_path}"
+else
+    echo "${usage}"
+    exit 1
+fi

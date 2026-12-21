@@ -1,0 +1,192 @@
+#!/bin/bash
+
+# Author: Thomas Standaert - VIB Nucleomics Core - 2020-09-15
+# script: ParseNextCloudData
+# imported from nuc1 /opt/ncdatamanagement for #29, 2026-12-21
+# Stephane Plaisance (VIB Nucleomics Core) 2026-12-21; v1.2
+# changes (#29): no debug file ~/sql_output; no user name or address in the comments;
+# the new folders are added by ts_insert_sql_* (quoted SQL, #21)
+action="UpdateFolders"
+actionversion="1.1; 2021-02-08"
+#
+# aim: Searches for new folders in NextCloud or Projects, and add 
+# them to the DB.
+
+########################################################################
+# Edit here if necessary
+
+# in this part, you can add user-editable variable definitions 
+# that are not already passed from the  main script
+# 
+# non-editable code should be added below the line
+#
+####################### no user edits below this line ##################
+
+#################
+# initialisation
+#################
+
+# creator
+creator=${action}
+creatorversion=${actionversion}
+
+usage="# ------------------------------------------------------------------------------
+# Usage: '${scriptname}' -a '${action}' -p location=<NextCloud|Runs|Projects>
+# ------------------------------------------------------------------------------
+# script version '${actionversion}'"
+
+#-------------------#
+# HELPER FUNCTIONS  #
+#-------------------#
+function create_SSH_tunnel()
+{
+    # REQUIREMENTS:
+    # SSH key-pair to server (run_config.yaml: duc: sshkey, sshusr; nextcloud: nextnucaddr, ports)
+
+    local ssh_sql_port="$CONF_nextcloud_nextnucport"
+    local ssh_local_sql_port="$CONF_nextcloud_localnextnucport"
+    local ssh_server="$CONF_nextcloud_nextnucaddr"
+    local ssh_key_location="${CONF_duc_sshkey}"
+    local ssh_user="${CONF_duc_sshusr}"
+
+    ssh -N -i $ssh_key_location -L $ssh_local_sql_port:127.0.0.1:$ssh_sql_port $ssh_user@$ssh_server &
+    gl_ssh_tunnel_pid=$(echo $!); gl_ssh_tunnel_status=$(echo $?)
+
+}
+
+function get_sql_data()
+{
+    local sql_query=$1
+    local sql_output_file=$2
+    local credential_file="${CONF_nextcloud_mysqlconffile}"
+    local ssh_local_sql_port="$CONF_nextcloud_localnextnucport"
+    mysql --defaults-extra-file=$credential_file -N -h 127.0.0.1 -P $ssh_local_sql_port < $sql_query | sed 's/ +/\t/g' > $sql_output_file
+}
+
+function clean_up()
+{
+    tmpfolder=$CONF_nextcloud_tmpfolder
+    [[ ! -z $gl_ssh_tunnel_pid ]] && kill $gl_ssh_tunnel_pid
+    for rmfile in $(ls $CONF_nextcloud_tmpfolder --ignore="*.sql" --ignore="output.txt")
+    do
+        echo $rmfile 'will be removed'
+        rm "$tmpfolder/$rmfile"
+    done
+}
+trap clean_up EXIT
+
+#-------------------#
+# MAIN FUNCTIONS    #
+#-------------------#
+function initialisation()
+{
+    echo 'Here the content is itinitialised'
+    local nextnuc_output_file="$CONF_nextcloud_tmpfolder/nextcloud_sql_output"
+    local sql_query="$CONF_nextcloud_tmpfolder/nextcloud_db_commands.sql"
+    create_SSH_tunnel && sleep 1
+    [[ $gl_ssh_tunnel_status != 0 ]] && echo "Tunnel is not created. Exiting now!" >&2 && exit 1 || \
+        echo "Tunnel is created" && get_sql_data $sql_query $nextnuc_output_file
+    
+}
+
+function scan_for_new_content()
+{
+    echo 'Here the new content is scanned'
+    local db_table=''
+    local find_result=''
+    local db="$CONF_database_path/$CONF_database_name"
+    case $location in
+        NextCloud)
+            initialisation
+            db_table=$CONF_database_tables_NextCloud
+            # https://stackoverflow.com/questions/9713104/loop-over-tuples-in-bash
+            declare -a nextcloud_mount_points=(
+                "${CONF_mount_data_point} \
+                ${CONF_mount_data_nextcloudpath}" 
+                "${CONF_mount_nextcloud_point} \
+                ${CONF_mount_nextcloud_nextcloudpath}"
+                "${CONF_mount_synology_point} \
+                ${CONF_mount_synology_nextcloudpath}"
+            )
+            for mount in "${nextcloud_mount_points[@]}"
+            do
+                set -- $mount
+                # echo "ts_get_nextcloud_folders_string $1 $2"
+                ts_get_nextcloud_folders_string $1 $2
+                find_result="$find_result $gl_nextcloud_list"
+                # echo "this is find result"
+                # echo $find_result
+                # echo $find_result | grep -o LM_Test_NextFlow
+            done
+            local sql_query="SELECT (FolderMount || '/' || FolderPath \
+            || '/' || FolderName) AS Folder FROM $db_table;"
+            ;;
+        Runs)
+            db_table=$CONF_database_tables_Runs
+            mount_point="$CONF_mount_transfer_point$CONF_mount_transfer_path"
+            local sql_query="SELECT FolderName FROM $db_table;"
+            ;;
+        Projects)
+            db_table=$CONF_database_tables_Projects
+            ts_get_projetcs_folders_string
+            find_result=$gl_projects_list
+            local sql_query="SELECT (FolderMount || '/' || FolderPath \
+            || '/' || FolderName) AS Folder FROM $db_table;"
+            ;;
+    esac
+    local sql_output=$(sqlite3 $db "${sql_query}")
+    declare -ag gl_new_files
+    for result in $find_result
+    do
+        # echo "Troubleshoting here \n $result"
+        # echo "Result is ${result}"
+        if ! echo $sql_output | grep -wq $result
+        then 
+            gl_new_files+=("${result}")
+        fi
+    done
+}
+
+function get_info_new_content()
+{
+    echo 'Here the new content is added'
+    local nextnuc_output_file="$CONF_nextcloud_tmpfolder/nextcloud_sql_output"
+    case $location in
+        NextCloud)
+            echo 'NextCloud'
+            # echo ${gl_new_files[*]}
+            ts_get_nextcloud_folders_data "${nextnuc_output_file}" "${gl_new_files[@]}"
+            # echo ${gl_result_files[*]}
+            ts_insert_sql_nextcloud "${gl_result_files[@]}"
+            ;;
+        Runs)
+            echo 'Runs'
+            ;;
+        Projects)
+            echo 'Projects'
+            ts_get_projetcs_folders_data "${gl_new_files[@]}"
+            ts_insert_sql_projects "${gl_result_files[@]}"
+            ;;
+    esac
+    for result_file in "${gl_result_files[@]}"
+    do
+        echo "this is $result_file"
+    done
+}
+
+#-----------#
+# MAIN      #
+#-----------#
+
+if [ -z $location ]
+then
+    echo $usage
+    exit 1
+elif [ $location == 'NextCloud' ] || [ $location == 'Runs' ] || [ $location == 'Projects' ]
+then
+    scan_for_new_content
+    get_info_new_content
+else
+    echo $usage
+    exit 1
+fi

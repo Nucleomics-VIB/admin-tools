@@ -8,6 +8,8 @@
  dbversion="1.1"
  dbcreatedate=$(date)
  last edit 2020-10-20; version 1.2
+ edit 2026-12-21 (#29): FolderMount in Folders; the tables NextCloud_Folders and Project_Folders
+   as in the live database of nuc1; no unique index on Actions (FolderID, ActionName)
 */
 
 PRAGMA foreign_keys = false;
@@ -25,7 +27,8 @@ CREATE TABLE "Actions" (
 	 "ActionName" TEXT(255,0),
 	 "Comment" TEXT(255,0),
 	CONSTRAINT "Folders2Actions" FOREIGN KEY ("FolderID") REFERENCES "Folders" ("FolderID") ON DELETE CASCADE ON UPDATE CASCADE,
-	FOREIGN KEY("FolderID") REFERENCES "NextCloud_Folders"("FolderID") ON DELETE CASCADE ON UPDATE CASCADE
+	FOREIGN KEY("FolderID") REFERENCES "NextCloud_Folders"("FolderID") ON DELETE CASCADE ON UPDATE CASCADE,
+	FOREIGN KEY("FolderID") REFERENCES "Project_Folders"("FolderID") ON DELETE CASCADE ON UPDATE CASCADE
 );
 
 -- ----------------------------
@@ -51,21 +54,45 @@ CREATE TABLE "Folders" (
 	 "CustomField2" TEXT(255,0),
 	 "Status" TEXT(255,0),
 	 "DeliveryDate" TEXT(255,0),
-	 "Comment" TEXT(255,0)
+	 "Comment" TEXT(255,0),
+	 -- FolderMount: the mount point of the folder; the default is the transfer mount of nuc1
+	 -- (mount: transfer: point in run_config.yaml); same column as the live database of nuc1 (#29)
+	 "FolderMount" VARCHAR(255,0) DEFAULT '/mnt/nuc-transfer' NOT NULL
 );
 
 -- --------------------------------------
 --  Table structure for NextCloud_Folders
 -- --------------------------------------
+-- as the live database of nuc1 (#29); the default FolderMount is the data mount of nuc1
 DROP TABLE IF EXISTS "NextCloud_Folders";
 CREATE TABLE "NextCloud_Folders" (
-	"FolderID"	INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
-	"FolderName"	TEXT NOT NULL UNIQUE,
+	"FolderID"	INTEGER NOT NULL,
+	"FolderMount"	TEXT NOT NULL DEFAULT '/mnt/nuc-data',
+	"FolderPath"	TEXT NOT NULL,
+	"FolderName"	TEXT NOT NULL,
 	"FolderType"	TEXT NOT NULL CHECK("FolderType" IN ('Runs', 'RawFastq', 'PpProjects', 'PreTrash', 'Undetermined')),
 	"FolderSize"	INTEGER NOT NULL,
 	"ProjectNumber"	TEXT NOT NULL DEFAULT 'N/A',
 	"Protection"	INTEGER NOT NULL DEFAULT 0,
-	"LastDate"	INTEGER
+	"Status"	TEXT NOT NULL DEFAULT 'N/A',
+	PRIMARY KEY("FolderID" AUTOINCREMENT)
+);
+
+-- --------------------------------------
+--  Table structure for Project_Folders
+-- --------------------------------------
+-- as the live database of nuc1 (#29); the default FolderMount is the data mount of nuc1
+DROP TABLE IF EXISTS "Project_Folders";
+CREATE TABLE "Project_Folders" (
+	"FolderID"	INTEGER NOT NULL,
+	"FolderMount"	TEXT NOT NULL DEFAULT '/mnt/nuc-data',
+	"FolderPath"	TEXT NOT NULL,
+	"FolderName"	TEXT NOT NULL,
+	"FolderSize"	INTEGER NOT NULL,
+	"ProjectNumber"	TEXT NOT NULL DEFAULT 'N/A',
+	"Protection"	INTEGER NOT NULL DEFAULT 0,
+	"Status"	TEXT NOT NULL DEFAULT 'N/A',
+	PRIMARY KEY("FolderID" AUTOINCREMENT)
 );
 
 -- ------------------------------
@@ -96,6 +123,7 @@ CREATE TABLE "version" (
 INSERT INTO "main".sqlite_sequence (name, seq) VALUES ('Actions', '0');
 INSERT INTO "main".sqlite_sequence (name, seq) VALUES ('Folders', '0');
 INSERT INTO "main".sqlite_sequence (name, seq) VALUES ('NextCloud_Folders', '20000');
+INSERT INTO "main".sqlite_sequence (name, seq) VALUES ('Project_Folders', '40000');
 /*BEGIN TRANSACTION;
 UPDATE sqlite_sequence SET seq = 20000 WHERE name = 'NextCloud_Folders';
 INSERT INTO sqlite_sequence (name,seq) SELECT 'NextCloud_Folders', 20000 WHERE NOT EXISTS 
@@ -134,7 +162,8 @@ Folders.FolderID ASC;
 --  Indexes structure for table Actions
 -- ----------------------------
 CREATE INDEX "idx_Actions_FolderID" ON Actions ("FolderID" ASC);
-CREATE UNIQUE INDEX "idx_Actions_FolderID_ActionName" ON Actions ("FolderID" ASC, "ActionName");
+-- no unique index on (FolderID, ActionName): as the live database of nuc1 (#29), a folder has
+-- many rows with the same ActionName (for example SetFolderStatus at each status change)
 
 -- ----------------------------
 --  Indexes structure for table Folders

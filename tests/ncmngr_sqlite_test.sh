@@ -23,11 +23,19 @@
 #    each action of allowed_actions.yaml has its tool, and SetDeliveryDate and
 #    SetProjectNumber write Projects.Delivery and Projects.ExpNumber in the database
 #    that CreateEmptyDB makes from the project dump
+# 12. the tools that came from the nuc1 copy (#29):
+#    each action of NCDataMngr/allowed_actions.yaml has its tool, every tool and shared file
+#    passes 'bash -n', the dump makes Folders, NextCloud_Folders and Project_Folders with
+#    FolderMount and Status (FolderMount is the last column of Folders, as on nuc1),
+#    each folder status of allowed_status.yaml is accepted by SetFolderStatus (also the
+#    three from nuc1: deleted recovered project_archived), SetFolderStatus finds a NextCloud
+#    and a Projects folder by its full path, CleanUp keeps two or more protected folders,
+#    ts_insert_sql_projects and ListFolder work with a single quote in a name
 # sqlite3 runs as installed, with no option: 3.41 and later refuse double-quoted values
 # all work happens in a temporary folder; no network, no real database
 # usage: tests/ncmngr_sqlite_test.sh (from any folder; needs bash >= 4 and sqlite3)
 #
-# Stephane Plaisance (VIB Nucleomics Core) 2026-12-20; v1.4
+# Stephane Plaisance (VIB Nucleomics Core) 2026-12-21; v1.5
 # visit our Git: https://github.com/Nucleomics-VIB
 
 set -u
@@ -62,6 +70,25 @@ fixed_files=(
     NCDataMngr/tools/SetFolderStatus
     NCDataMngr/tools/SetProtection
     NCDataMngr/tools/UpdateAllFolderSizes
+    NCDataMngr/tools/AddElementBiosciencesFolders
+    NCDataMngr/tools/AddIMGIFolders
+    NCDataMngr/tools/AddIlluminaFolders
+    NCDataMngr/tools/AddNextCloudFolders
+    NCDataMngr/tools/AddProjectFolders
+    NCDataMngr/tools/ArchiveProjects
+    NCDataMngr/tools/CheckBaseSpace
+    NCDataMngr/tools/CleanUp
+    NCDataMngr/tools/DeleteFolder
+    NCDataMngr/tools/ListFolder
+    NCDataMngr/tools/ListFoldersOlderThan
+    NCDataMngr/tools/ListProtectedFiles
+    NCDataMngr/tools/RestoreFromPretrash
+    NCDataMngr/tools/SetFolderPath
+    NCDataMngr/tools/UpdateAllNextCloudSizes
+    NCDataMngr/tools/UpdateFolders
+    NCDataMngr/shared/ts_duc_functions.sh
+    NCDataMngr/shared/ts_general_functions.sh
+    NCDataMngr/shared/ts_sqlite_functions.sh
     NCProjectMngr/shared/sp_sqlite_functions.sh
     NCProjectMngr/tools/SetProjectStatus
     NCProjectMngr/tools/SetDeliveryDate
@@ -94,6 +121,9 @@ fi
 n=$(grep -n '\${d}' NCDataMngr/tools/* NCProjectMngr/tools/* NCDataMngr/shared/sp_sqlite_functions.sh \
         NCProjectMngr/shared/sp_sqlite_functions.sh | grep -cv ':[0-9]*:#')
 check "no \${d} quoting in the tools and the shared sqlite functions" 0 "${n}"
+# the tools of the nuc1 copy wrote SQL values as \"value\" inside a double-quoted string (#29)
+n=$(grep -nE '\\"' NCDataMngr/tools/* NCDataMngr/shared/ts_*.sh NCDataMngr/shared/sp_sqlite_functions.sh | grep -cv ':[0-9]*:[[:space:]]*#')
+check "no escaped double quote (\\\") in the NCDataMngr tools and the sqlite functions" 0 "${n}"
 n=$(grep -cE 'VALUES \("|IN \("' NCDataMngr/NCDataMngr_dump.sql NCProjectMngr/NCProjectDB_dump.sqlite | awk -F: '{s+=$2} END {print s}')
 check "no double-quoted value in the two dump files" 0 "${n}"
 
@@ -411,6 +441,90 @@ run_in NCProjectMngr "${w}" "${pre}; projectid=7 expnumber=0042; . '${repo}/NCPr
 check "${tool} writes 42 for '0042'" 42 "$(value_of ExpNumber)"
 run_in NCProjectMngr "${w}" "${pre}; projectid=7 expnumber=null; . '${repo}/NCProjectMngr/tools/${tool}'" >/dev/null 2>&1
 check "${tool} writes NULL for 'null'" NULL "$(value_of ExpNumber)"
+
+# 12. the tools that came from the nuc1 copy (#29)
+# 12a. each action has its tool; every tool and shared file passes 'bash -n'
+for a in $(grep -E '^[A-Za-z0-9_]+:' NCDataMngr/allowed_actions.yaml | cut -d: -f1); do
+    if [ -f "NCDataMngr/tools/${a}" ]; then ok "NCDataMngr: the action ${a} has its tool"
+    else bad "NCDataMngr: the action ${a} of allowed_actions.yaml has no tool"; fi
+done
+badsyntax=""
+for f in NCDataMngr/tools/* NCDataMngr/shared/*.sh NCDataMngr/NCDataMngr.sh; do
+    "${bash4}" -n "${f}" 2>/dev/null || badsyntax="${badsyntax} ${f}"
+done
+check "NCDataMngr: every tool and shared file passes bash -n" "" "${badsyntax}"
+n=$(grep -c '\${d}' NCDataMngr/shared/ts_*.sh | awk -F: '{s+=$2} END {print s}')
+check "no \${d} quoting in the ts_ shared functions" 0 "${n}"
+
+# 12b. the dump: FolderMount and Status in the three folder tables
+w=${tmp}/NCDataMngr
+for tbl in Folders NextCloud_Folders Project_Folders; do
+    for col in FolderMount Status; do
+        check "dump: ${tbl} has the column ${col}" 1 \
+            "$(sqlite3 "${w}/empty.sqlite" "SELECT COUNT(*) FROM pragma_table_info('${tbl}') WHERE name='${col}';")"
+    done
+done
+check "dump: FolderMount is the last column of Folders (as on nuc1)" FolderMount \
+    "$(sqlite3 "${w}/empty.sqlite" "SELECT name FROM pragma_table_info('Folders') ORDER BY cid DESC LIMIT 1;")"
+
+# 12c. SetFolderStatus accepts each status of allowed_status.yaml, one after the other
+# (a folder gets many Actions rows with the same ActionName: the dump has no unique index for it)
+sqlite3 "${w}/empty.sqlite" "INSERT INTO Folders (FolderPath, FolderName, Status) VALUES ('runs/status', 'st1', 'added');"
+statuses=$(sed -n '/^folder:/,/^$/p' NCDataMngr/allowed_status.yaml | grep 'status:' | cut -d'"' -f2)
+for s in deleted recovered project_archived; do
+    case " ${statuses} " in
+        *" ${s} "*) ok "allowed_status.yaml lists the status ${s}" ;;
+        *) bad "allowed_status.yaml does not list the status ${s}" ;;
+    esac
+done
+for s in ${statuses}; do
+    got=$(run_in NCDataMngr "${w}" "CONF_database_name=empty.sqlite; folderpath=runs/status foldername=st1 folderstatus=${s}; . '${repo}/NCDataMngr/tools/SetFolderStatus'" 2>&1)
+    case "${got}" in
+        *"not a valid"*|*"rror"*) bad "SetFolderStatus refuses or fails on the status ${s}: ${got}" ;;
+        *) check "SetFolderStatus accepts the status ${s}" "${s}" \
+            "$(sqlite3 "${w}/empty.sqlite" "SELECT Status FROM Folders WHERE FolderName='st1';")" ;;
+    esac
+done
+
+# 12d. SetFolderStatus with the full path of a NextCloud folder and of a Projects folder
+sqlite3 "${w}/empty.sqlite" "INSERT INTO NextCloud_Folders (FolderMount, FolderPath, FolderName, FolderType, FolderSize) VALUES ('/mnt/d', 'nc/001_Runs', 'n1', 'Runs', 5);
+INSERT INTO Project_Folders (FolderMount, FolderPath, FolderName, FolderSize) VALUES ('/mnt/d', 'Projects', 'p1', 7);"
+mounts="CONF_database_tables_NextCloud=NextCloud_Folders CONF_database_tables_Projects=Project_Folders CONF_database_tables_Runs=Folders"
+mounts="${mounts} CONF_mount_data_point=/mnt/d CONF_mount_data_nextcloudpath=nc CONF_mount_projects_point=/mnt/d CONF_mount_projects_projectspath=Projects"
+run_in NCDataMngr "${w}" "CONF_database_name=empty.sqlite ${mounts}; folderpath=/mnt/d/nc/001_Runs foldername=n1 folderstatus=pre_trashed; . '${repo}/NCDataMngr/tools/SetFolderStatus'" >/dev/null 2>&1
+check "SetFolderStatus with a full path writes NextCloud_Folders.Status" pre_trashed \
+    "$(sqlite3 "${w}/empty.sqlite" "SELECT Status FROM NextCloud_Folders WHERE FolderName='n1';")"
+run_in NCDataMngr "${w}" "CONF_database_name=empty.sqlite ${mounts}; folderpath=/mnt/d/Projects foldername=p1 folderstatus=project_archived; . '${repo}/NCDataMngr/tools/SetFolderStatus'" >/dev/null 2>&1
+check "SetFolderStatus with a full path writes Project_Folders.Status" project_archived \
+    "$(sqlite3 "${w}/empty.sqlite" "SELECT Status FROM Project_Folders WHERE FolderName='p1';")"
+got=$(run_in NCDataMngr "${w}" "CONF_database_name=empty.sqlite ${mounts}; folderpath=/mnt/d/Projects foldername=nothing folderstatus=deleted; . '${repo}/NCDataMngr/tools/SetFolderStatus'" 2>&1)
+case "${got}" in
+    *"not found in the database"*) ok "SetFolderStatus refuses a folder that is not in the database" ;;
+    *) bad "SetFolderStatus does not refuse an unknown folder: ${got}" ;;
+esac
+
+# 12e. CleanUp (dry run): two protected folders are both kept
+sqlite3 "${w}/empty.sqlite" "INSERT INTO Folders (FolderMount, FolderPath, FolderName, Protection, Status) VALUES
+  ('/m', 'runs', 'pa', 1, 'added'), ('/m', 'runs', 'pb', 1, 'added'), ('/m', 'runs', 'pc', 0, 'added');"
+printf '%s\n' '/m/runs/pa,1,1' '/m/runs/pb,1,1' '/m/runs/pc,1,1' > "${w}/list.txt"
+got=$(run_in NCDataMngr "${w}" "CONF_database_name=empty.sqlite; location=Runs file='${w}/list.txt' dry=TRUE; . '${repo}/NCDataMngr/tools/CleanUp'" 2>&1)
+case "${got}" in
+    *"kept (2 files)"*"moved to PreTrash (1 files)"*) ok "CleanUp keeps 2 protected folders and moves the other one" ;;
+    *) bad "CleanUp does not keep 2 protected folders: ${got}" ;;
+esac
+
+# 12f. a single quote in a folder name: ts_insert_sql_projects writes it, ListFolder reads it
+mkdir -p "${w}/tmpf"
+run_in NCDataMngr "${w}" "CONF_database_name=empty.sqlite CONF_nextcloud_tmpfolder='${w}/tmpf' creator=t creatorversion=1; ts_insert_sql_projects \"/mnt/d,Projects,it's,5,1234,added,1700000000\"" >/dev/null 2>&1
+check "ts_insert_sql_projects writes a folder name with a single quote" "it's|1234|added" \
+    "$(sqlite3 "${w}/empty.sqlite" "SELECT FolderName, ProjectNumber, Status FROM Project_Folders WHERE FolderName='it''s';")"
+check "ts_insert_sql_projects writes its Actions row" "t|Folder last modified" \
+    "$(sqlite3 "${w}/empty.sqlite" "SELECT Creator, Comment FROM Actions WHERE FolderID=(SELECT FolderID FROM Project_Folders WHERE FolderName='it''s');")"
+got=$(run_in NCDataMngr "${w}" "CONF_database_name=empty.sqlite; location=Projects dirname=\"Projects/it's\"; . '${repo}/NCDataMngr/tools/ListFolder'" 2>&1)
+case "${got}" in
+    *"/mnt/d/Projects/it's"*) ok "ListFolder finds a folder name with a single quote" ;;
+    *) bad "ListFolder does not find the folder with a single quote: ${got}" ;;
+esac
 
 if [ "${fail}" -eq 0 ]; then echo "PASS: all checks"; else echo "FAIL: see above"; fi
 exit "${fail}"
